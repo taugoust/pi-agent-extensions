@@ -209,7 +209,12 @@ export function control(event: ControlEvent): ControlResult {
             : "The coordinator is still working on this goal and completes it itself.\n" +
                 "Wait for its completion notice. Pause the goal only if the user asks.",
         );
-      if (r.user_authorized !== true)
+      if (r.source === "host-merge") {
+        if (entry.child?.backend !== "pi-auto" || entry.tasks.some((t) => t.status !== "completed"))
+          throw new Error(
+            "Host merge completion requires a Pi Auto Goal with a finished checklist",
+          );
+      } else if (r.user_authorized !== true)
         throw new Error("Parent completion requires fresh explicit user authorization");
       const summary = typeof r.summary === "string" ? r.summary.trim() : "";
       const rejection = r.ownerOverrideReason

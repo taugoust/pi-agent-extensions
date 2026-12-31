@@ -515,8 +515,11 @@ export class DelegatedGoalRegistry {
     sessionId: string,
     request: DelegatedGoalRequest,
     launchCwd?: string,
+    source?: "host-merge",
   ): Promise<DelegatedGoals> {
     const r = copy(request);
+    delete r.source;
+    Object.assign(r, source && { source });
     const key = fingerprint(r);
     const admission = step(
       {

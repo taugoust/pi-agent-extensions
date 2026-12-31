@@ -198,6 +198,7 @@ export type DelegatedGoalRequest = {
   answer?: GoalQuestionReply["answer"];
   continuationLimits?: Partial<GoalContinuationLimits>;
   user_authorized?: boolean;
+  source?: "host-merge";
   summary?: string;
   userOverride?: boolean;
   ownerOverrideReason?: string;

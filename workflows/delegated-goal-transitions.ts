@@ -120,6 +120,7 @@ const ACTION_REQUEST_FIELDS = new Map<string, string[]>([
     "goals.complete",
     [
       "user_authorized",
+      "source",
       "summary",
       "taskEvidence",
       "userOverride",

@@ -1093,7 +1093,7 @@ test("saved PR cleanup reads exact Taskwarrior provenance without changing it", 
   assert.equal(await service.savedGoalPrCleanupRevision(binding), undefined);
 });
 
-test("a later PR failure replaces an earlier UI cancellation notice", async (t) => {
+test("saved PR failures recover and merged-green events durably complete the Goal", async (t) => {
   const f = await discoveryFixture(t, false);
   for (const objective of ["Track a host PR", "Start a native Goal"])
     await f.send({ action: "goals.create", expectedGoalId: null, objective });
@@ -1193,6 +1193,34 @@ test("a later PR failure replaces an earlier UI cancellation notice", async (t) 
   const reconsidered = (await store.load()).entries.find(({ id }) => id === host.id)
     .hostPrFailures[0];
   assert.deepEqual([reconsidered.eventId, f.starts()], [event.watchEventId, 0]);
+  const verified = [];
+  const executor = execution.delegatedGoalExecutor;
+  for (const method of ["verifyStopped", "verifyCleanup", "verifyPublishedPr"])
+    executor[method] = async () => verified.push(method);
+  executor.verifyCompletion = async () => {
+    verified.push("verifyCompletion");
+    return { requiresPrs: true, requiredPrs: [] };
+  };
+  globalThis.__testSavedPrs.checkPr = async () => ({
+    verdict: "ok",
+    pr: ref,
+    state: "merged",
+    ci: "green",
+  });
+  await onEvent(ref, { event: "ci-green", pr: ref, watchEventId: randomUUID() });
+  const completed = (await store.load()).entries.find(({ id }) => id === host.id);
+  assert.equal(completed.status, "complete");
+  assert.deepEqual(verified, [
+    "verifyStopped",
+    "verifyCleanup",
+    "verifyCompletion",
+    "verifyPublishedPr",
+  ]);
+  assert.deepEqual(
+    completed.hostPrs.map((pr) => [pr.state, pr.ci]),
+    [["merged", "green"]],
+  );
+  assert.equal(f.starts(), 0);
 });
 
 test("Taskwarrior question history is read-only in status and bridge snapshots", async (t) => {
