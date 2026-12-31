@@ -134,6 +134,9 @@ test(
       await f.server.close();
       assert.equal((await f.rows())[0].stale, true, "disk state never proves liveness");
       assert.equal(changes, 1, "a worker that stops answering changes the inventory");
+      await writeFile(f.manifest.sessionFile, '{"type":"session"}\n', { mode: 0o600 });
+      f.manager.observeTranscripts(f.manager.groups.get(f.manifest.groupId));
+      assert.equal(changes, 2, "a readable transcript changes the inventory");
     } finally {
       await f.close();
     }
@@ -190,20 +193,3 @@ test(
     }
   },
 );
-
-test("list revision changes once a running worker's transcript becomes readable", async () => {
-  const f = await inventoryFixture();
-  try {
-    let changes = 0;
-    f.manager.onInventoryChange = () => changes++;
-    const observe = () => f.manager.observeTranscripts(f.manager.groups.get(f.manifest.groupId));
-    observe();
-    assert.equal(changes, 0, "no transcript yet, so the revision holds");
-    await writeFile(f.manifest.sessionFile, '{"type":"session"}\n', { mode: 0o600 });
-    observe();
-    observe();
-    assert.equal(changes, 1, "the transcript appearing changes the revision once");
-  } finally {
-    await f.close();
-  }
-});

@@ -359,10 +359,8 @@ test("sessionSource validates identity and only returns retained session referen
       })}\n`,
       { mode: 0o600 },
     );
-    // A killed worker never clears its store's active flag, so a terminal child is authoritative.
     store.writeState({ ...store.readState(), active: true });
     child.state = "cancelled";
-    child.reaped = true;
     assert.equal(
       manager.readonlyTaskSessionSource(owner, { taskId, childId, attempt: 2 }).status,
       "cancelled",

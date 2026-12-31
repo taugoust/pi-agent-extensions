@@ -74,6 +74,7 @@ export type ReadonlySubagentTask = {
   attempt: number;
   status:
     | "pending"
+    // Launch in progress: the launch record is held and the worker is not yet confirmed running.
     | "launching"
     | "running"
     | "waiting"
