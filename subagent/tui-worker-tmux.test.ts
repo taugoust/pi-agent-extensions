@@ -39,6 +39,7 @@ import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { TuiNativeManager } from "./tui-native.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import { JobStore } from "../background-job/store.ts";
+import { BackgroundJobManager } from "../background-job/manager.ts";
 import {
   readRetainedConversation,
   validateRetainedConversationFile,
@@ -528,6 +529,8 @@ test("stopping a failed startup or forcing a stop ends the attempt's whole scope
 
 test("worker launch commands override stale roots and retain nested inheritance", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-worker-state-env-"));
+  const checkout = join(root, "checkout");
+  await mkdir(checkout);
   const originalEnv = { ...process.env };
   const parent = {
     HOME: "/private home/o'neil",
@@ -581,7 +584,7 @@ test("worker launch commands override stale roots and retain nested inheritance"
       "tmux",
       terminalFixture({
         createContainer: async (_server, _root, launch) => {
-          if (agentSHChildEnvironment) assert.equal(launch.cwd, root);
+          if (agentSHChildEnvironment) assert.equal(launch.cwd, checkout);
           allocations++;
           commands.push(launch.command);
           return { paneId: "%42", processId: process.pid };
@@ -598,7 +601,8 @@ test("worker launch commands override stale roots and retain nested inheritance"
       groupId: `subagent-job-${"1".repeat(24)}`,
       childId,
       attempt: 1,
-      cwd: root,
+      cwd: checkout,
+      worktreeRoot: checkout,
       caller: {
         socketPath: "/tmp/fake",
         serverEpoch,
@@ -681,7 +685,7 @@ test("worker launch commands override stale roots and retain nested inheritance"
       assert.equal(nested[name], worker[name], `${name} should survive nested launch`);
     assert.notEqual(nested.PI_SUBAGENT_ID, worker.PI_SUBAGENT_ID);
     const env = { AGENTSH_CHILD_CAPABILITY: "child-capability" };
-    const bridge = { prepareNativeChild: async () => ({ cwd: root, env, revoke: async () => {} }) };
+    const bridge = { prepareNativeChild: async () => ({ cwd: checkout, env, revoke: async () => {} }) };
     const release = installAgentSH(bridge as any);
     try {
       const full = await launch(parent, stale, "subagent-child-333333333333333333333333", {});
@@ -1707,5 +1711,30 @@ test("workers launch with the installed agent directory's bundle entry", async (
     assert.equal(workerExtensionPath(agentDir), deployed);
   } finally {
     await rm(agentDir, { recursive: true, force: true });
+  }
+});
+
+test("brokered job cleanup refuses a malformed owned record instead of skipping it", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-brokered-cleanup-"));
+  try {
+    const store = new JobStore(join(root, "jobs"), join(root, "run"));
+    await store.initialize();
+    const id = `job-${"c".repeat(24)}`;
+    await mkdir(store.ownerDirectory("parent-session"), { mode: 0o700 });
+    await writeFile(join(store.ownerDirectory("parent-session"), id), "");
+    await mkdir(store.jobDir(id), { mode: 0o700 });
+    await writeFile(store.path(id, "metadata.json"), "{ not json", { mode: 0o600 });
+    const service = new BackgroundJobManager(store, {} as any);
+    const backend = new TuiWorkerTmux("tmux", terminalFixture({}));
+    (backend as any).jobManager = async () => service;
+    await assert.rejects(
+      backend.cleanupBrokeredJobs({
+        ownerSessionId: "parent-session",
+        childId: "child-1",
+        launchMode: "agentsh-child",
+      }),
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });
