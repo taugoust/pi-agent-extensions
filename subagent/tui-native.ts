@@ -9553,7 +9553,16 @@ export class TuiNativeManager {
     return withStaleNote(
       response(
         [
-          ...ownedGroups.slice(-(params.limit ?? 20)).map((g) => this.text(g)),
+          // Unreaped work first, then the newest. Map order is not creation order.
+          ...[...ownedGroups]
+            .sort(
+              (a, b) =>
+                Number(a.children.every((c) => c.reaped)) -
+                  Number(b.children.every((c) => c.reaped)) ||
+                b.createdAt.localeCompare(a.createdAt),
+            )
+            .slice(0, params.limit ?? 20)
+            .map((g) => this.text(g)),
           ...descendants
             .filter((g) => g.children.some((c) => !c.reaped))
             .map((g) => `Descendant: ${this.text(g)}`),
