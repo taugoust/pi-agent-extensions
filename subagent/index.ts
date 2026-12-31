@@ -274,7 +274,7 @@ type BackgroundSubagentDetails = {
 };
 
 import { currentAgentSH, type AgentSHPiAPI } from "../sandbox/api.ts";
-import { withGoalPublication } from "./goal-publication.ts";
+import { withGoalPublication, withGoalResume } from "./goal-publication.ts";
 import { installDelegatedGoalExecutor } from "../workflows/goal-execution.ts";
 import { workflowService } from "../workflows/service-contract.ts";
 import { installLocalSubagents } from "../shared/local-subagents.ts";
@@ -1801,7 +1801,10 @@ export default function (pi: ExtensionAPI) {
       requires_guidance: true,
       message:
         `${record.input.kind}: ${prompt}\nAnswer ` +
-        `with guidance reply, escalate or human using handle ${guidanceHandle(record)}.`,
+        // Only a worker questionnaire can go to the user. A guidance question is answered here.
+        (record.input.kind === "human"
+          ? `with guidance human, reply or escalate using handle ${guidanceHandle(record)}.`
+          : `with guidance reply or escalate using handle ${guidanceHandle(record)}.`),
     };
   };
   const guidanceRoot = path.join(getAgentDir(), "state", "coordinator-guidance-v1");
@@ -2724,6 +2727,7 @@ export default function (pi: ExtensionAPI) {
               entry.originBindings,
             );
           },
+          holdResume: (entry, resume) => withGoalResume(sessionId, entry.id, resume),
           async preparePiAutoResume(entry) {
             if (entry.child?.backend !== "pi-auto") return {};
             assertCurrentParent();

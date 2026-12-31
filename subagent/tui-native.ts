@@ -982,10 +982,13 @@ function unfinishedWorktree(c: Child): boolean {
 }
 export class TuiNativeManager {
   readonly root: string;
-  /** Called when the read-only inventory changes: a group save or removal, or a worker's
-   * authenticated status starting or stopping to answer. */
+  /** Called when the read-only inventory changes: a group save or removal, a worker's
+   * authenticated status starting or stopping to answer, or its transcript becoming readable. */
   onInventoryChange?: () => void;
   private answering = new WeakSet<Child>();
+  private transcriptReady = new WeakSet<Child>();
+  /** Children whose unreadable transcript was already reported, so it is reported once. */
+  private unreadableTranscripts = new WeakSet<Child>();
   readonly tmux = new TuiWorkerTmux();
   private piAutoBackend?: PiAutoGoalBackend<Child, Group>;
   /** Pi Auto Goal status, cleanup and recovery checks. */
@@ -3587,7 +3590,10 @@ export class TuiNativeManager {
     for (const nested of actionGroups)
       for (const child of nested.children) {
         if (!needsReap(nested, child)) continue;
-        await withDeadline(this.observe(nested, child, true), DESCENDANT_OBSERVE_MS, {
+        // A dead owner's worker that stopped must be recorded as stopped before its reap fence.
+        const projection =
+          nested.owner === this.owner ? undefined : this.deadOwnerProjection(nested, child);
+        await withDeadline(this.observe(nested, child, true, projection), DESCENDANT_OBSERVE_MS, {
           what: `Observing descendant ${nested.id}/${child.childId} before reap`,
         });
       }
@@ -4172,6 +4178,33 @@ export class TuiNativeManager {
       }
     }
   }
+  /** Marks a child's transcript ready once its session file validates, and reports it once. */
+  private observeTranscripts(g: Group): void {
+    for (const c of g.children.filter((c) => active(c) && !this.transcriptReady.has(c))) {
+      try {
+        validateRetainedConversationFile(join(c.directory, "session.jsonl"));
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT") continue;
+        // Validator refusals carry no errno code. ELOOP is a symlink refused by O_NOFOLLOW.
+        // Any other errno is an unexpected filesystem failure and still propagates.
+        if (code !== undefined && code !== "ELOOP") throw error;
+        this.reportUnreadableTranscript(g, c, error);
+        continue;
+      }
+      this.transcriptReady.add(c);
+      this.onInventoryChange?.();
+    }
+  }
+  /** The child stays not ready. A refused transcript must not reject the whole group refresh. */
+  private reportUnreadableTranscript(g: Group, c: Child, error: unknown): void {
+    if (this.unreadableTranscripts.has(c)) return;
+    this.unreadableTranscripts.add(c);
+    const cause = error instanceof Error ? error.message : String(error);
+    this.reportTerminalFailure?.(
+      `Transcript for ${g.id}/${c.childId} is not readable. ${cause} The child stays not ready.`,
+    );
+  }
   private recordObservationError(c: Child, error?: string): void {
     const code = this.goalPromptCompactionBlockCode(c);
     // This native-generated delivery gate survives refresh and Main restart.
@@ -4479,7 +4512,8 @@ export class TuiNativeManager {
           job_id: g.id,
           displayName: this.canonicalTitle(c),
           state: "waiting-on-stalled-jobs",
-          wake_parent: true,
+          // A quiet job is often a healthy nix build: its CPU runs in the daemon, outside the
+          // job (#1056). The parent sees this when it looks; it is not woken for it.
           stalled_jobs: c.stalledJobs,
           message:
             "Worker is waiting only on stalled background jobs. " +
@@ -5654,6 +5688,7 @@ export class TuiNativeManager {
         await this.exitFinishedWorker(g, c);
     if (this.schedulesLaunches(g)) await this.scheduleGroup(owner, g);
     for (const c of g.children) this.notifyTerminal(g, c);
+    this.observeTranscripts(g);
     this.save(g);
     if (
       !g.children.some((c) => this.autoReapRefused(c)) &&
@@ -5918,6 +5953,26 @@ export class TuiNativeManager {
     this.groupRefreshes.set(g, flight);
     return flight;
   }
+  /** Observation of a foreign group persists only under its dead owner's lease. */
+  private deadOwnerProjection(g: Group, c: Child): ObservationProjection {
+    return (mutate, workerEpoch) => {
+      if (g.owner !== this.owner)
+        this.withDeadOwnerLease(g.owner, () => {
+          this.updateGroup(g, (fresh) => {
+            const target = fresh.children.find(
+              (child) => child.childId === c.childId && child.attempt === c.attempt,
+            );
+            if (
+              target &&
+              fresh.reapingToken === g.reapingToken &&
+              (workerEpoch === undefined || this.manifest(target)?.workerEpoch === workerEpoch)
+            )
+              mutate(fresh, target);
+          });
+        });
+      mutate(g, c);
+    };
+  }
   private async expireLaunch(
     g: Group,
     c: Child,
@@ -5926,25 +5981,7 @@ export class TuiNativeManager {
   ): Promise<boolean> {
     if (c.launch?.rec !== "launching" || Date.now() < c.launch.deadline) return false;
     const expected = c.launch;
-    const project: ObservationProjection =
-      projection ??
-      ((mutate, workerEpoch) => {
-        if (g.owner !== this.owner)
-          this.withDeadOwnerLease(g.owner, () => {
-            this.updateGroup(g, (fresh) => {
-              const target = fresh.children.find(
-                (child) => child.childId === c.childId && child.attempt === c.attempt,
-              );
-              if (
-                target &&
-                fresh.reapingToken === g.reapingToken &&
-                (workerEpoch === undefined || this.manifest(target)?.workerEpoch === workerEpoch)
-              )
-                mutate(fresh, target);
-            });
-          });
-        mutate(g, c);
-      });
+    const project = projection ?? this.deadOwnerProjection(g, c);
     const persist = () => {
       if (g.owner === this.owner) return this.save(g);
       const launch = c.launch!;
@@ -8326,9 +8363,6 @@ export class TuiNativeManager {
       } catch {
         /* Status identity remains useful without a trusted transcript. */
       }
-      const state = new TuiWorkerStore(child.directory).readState();
-      if (state.active !== active(child) && !["pending", "launching"].includes(child.state))
-        throw new Error("Active session state identity is inconsistent");
       const status = active(child)
         ? "running"
         : child.state === "failed"
@@ -9547,7 +9581,16 @@ export class TuiNativeManager {
     return withStaleNote(
       response(
         [
-          ...ownedGroups.slice(-(params.limit ?? 20)).map((g) => this.text(g)),
+          // Unreaped work first, then the newest. Map order is not creation order.
+          ...[...ownedGroups]
+            .sort(
+              (a, b) =>
+                Number(a.children.every((c) => c.reaped)) -
+                  Number(b.children.every((c) => c.reaped)) ||
+                b.createdAt.localeCompare(a.createdAt),
+            )
+            .slice(0, params.limit ?? 20)
+            .map((g) => this.text(g)),
           ...descendants
             .filter((g) => g.children.some((c) => !c.reaped))
             .map((g) => `Descendant: ${this.text(g)}`),

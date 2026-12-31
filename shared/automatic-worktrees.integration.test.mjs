@@ -598,6 +598,11 @@ test(
       await provision([excluded]);
       await assert.rejects(fs.stat(join(excluded.spec.cwd, "partial")), { code: "ENOENT" });
       assert.equal(await fs.readFile(join(repo, "partial"), "utf8"), "do not guess\n");
+      // Another base cannot carry working changes, so there is nothing to choose.
+      await git(["commit", "--allow-empty", "-qm", "next"], repo);
+      const older = makeChild(4, repo, { base: "HEAD~1" });
+      await provision([older]);
+      await assert.rejects(fs.stat(join(older.spec.cwd, "partial")), { code: "ENOENT" });
     }),
 );
 

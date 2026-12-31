@@ -322,6 +322,26 @@ test("dead-owner sweep reaps finished groups but leaves live work alone", async 
   }
 });
 
+test("dead-owner sweep records a dead worker still saved as running, then reaps it", async () => {
+  const f = await fixture();
+  try {
+    const manager = f.manager;
+    manager.owner = "root-session";
+    const group = f.groups[2];
+    await f.server.close();
+    f.hold("unrelated");
+    manager.tmux.inspect = async () => ({ dead: true });
+    manager.refresh = async () => {};
+    await manager.reapDeadOwnerGroups("root-session");
+    const saved = readPrivateJson(join(f.root, "groups", `${group.id}.json`)) as any;
+    assert.equal(saved.children[0].state, "lost");
+    assert.equal(saved.children[0].reaped, true);
+    assert.deepEqual(f.reaped, [group.children[0].childId]);
+  } finally {
+    await f.close();
+  }
+});
+
 test("one dead-owner pass reaches roots and lost Goal coordinators past 64 groups", async () => {
   const f = await fixture();
   try {
@@ -1778,10 +1798,15 @@ test(
     atomicPrivateJson(join(f.root, "groups", `${first.id}.json`), first);
     atomicPrivateJson(join(f.root, "groups", `${second.id}.json`), second);
     try {
+      // The second group's worker is still alive, so its prepare refuses.
+      f.manager.tmux.inspect = async (manifest: any) => ({
+        dead: manifest.childId !== f.manifests[2].childId,
+      });
       await assert.rejects(
         f.manager.reapStoppedDescendants([second, first], { requireAll: true }),
         Error,
       );
+      f.manager.tmux.inspect = async () => ({ dead: true });
       const firstAfterPrepareFailure: any = readPrivateJson(
         join(f.root, "groups", `${first.id}.json`),
       );
