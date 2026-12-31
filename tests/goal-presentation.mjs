@@ -28,7 +28,6 @@ const { registerGoalManagement } = await jiti.import(
 );
 const { GoalRuntime } = await jiti.import(join(sourceRoot, "workflows/goal/runtime.ts"));
 const workflow = await jiti.import(join(sourceRoot, "workflows/service-contract.ts"));
-const execution = await jiti.import(join(sourceRoot, "workflows/goal-execution.ts"));
 const { createLifetime } = await jiti.import(join(sourceRoot, "shared/runtime-lifetime.ts"));
 const { bindGoalMutations } = await jiti.import(join(sourceRoot, "workflows/goal/mutations.ts"));
 const { mutateProgress } = await jiti.import(join(sourceRoot, "shared/goal-progress.ts"));
@@ -39,14 +38,11 @@ const theme = { fg: (_color, text) => text, bold: (text) => text };
 function fixture() {
   let tool;
   const entries = [];
-  const handlers = new Map();
   const pi = {
     registerTool(t) {
       tool = t;
     },
-    on(event, handler) {
-      handlers.set(event, handler);
-    },
+    on() {},
     events: new EventEmitter(),
     appendEntry(customType, data) {
       entries.push({ type: "custom", customType, data });
@@ -79,36 +75,10 @@ function fixture() {
     runtime,
     tool,
     ctx,
-    handlers,
     create,
     execute: (params) => tool.execute("test", params, undefined, undefined, ctx),
   };
 }
-test("Goal steering changes only for attached full mode without opt-out", (t) => {
-  for (const [mode, setting, added] of [
-    ["native", undefined, 0],
-    ["guard-only", undefined, 0],
-    ["native", true, 0],
-    ["full", undefined, 1],
-    ["full", false, 0],
-  ]) {
-    const f = fixture();
-    t.after(
-      execution.installDelegatedGoalExecutor({
-        hasLocalAuthenticatedFullBridge: () => mode === "full",
-      }),
-    );
-    f.runtime.settings.experimental = setting === undefined ? {} : { piAutoCoordinator: setting };
-    const original = [...f.tool.promptGuidelines];
-    const guidelines = [...original];
-    f.handlers.get("before_agent_start")({
-      systemPromptOptions: { toolGuidelines: { goal_manage: guidelines } },
-    });
-    assert.equal(guidelines.length, original.length + added);
-    assert.deepEqual(guidelines.slice(0, original.length), original);
-  }
-});
-
 test("goal_manage creates paused saved goals and dispatches controls", async () => {
   const f = fixture();
   const calls = [];

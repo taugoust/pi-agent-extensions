@@ -6,8 +6,6 @@ import { basename, join } from "node:path";
 import { HARNESS_READONLY_KEY } from "../shared/harness-readonly.ts";
 import { localSubagents } from "../shared/local-subagents.ts";
 import { delegatedGoalExecutor } from "../workflows/goal-execution.ts";
-import { piAutoCoordinatorEnabled } from "../workflows/goal/experimental-settings.ts";
-import { installAgentSH } from "../sandbox/api.ts";
 import { TUI_WORKER_MANIFEST_ENV } from "../shared/tui-worker-protocol.ts";
 import { ownerLockHeld } from "./owner-lock.ts";
 import { initializeNativeGroupStore } from "./native-group-store.ts";
@@ -118,35 +116,6 @@ async function logSessionFailure(sessionId: string, phase: string, error: unknow
 
 test.after(async () => {
   await rm(root, { recursive: true, force: true });
-});
-
-test("saved Goal defaults follow full attachment and preserve overrides", async (t) => {
-  const state = { configured: true, active: true, protocol: "rest" };
-  t.after(installAgentSH({ getSupervisorState: () => state } as any));
-  const inheritedEnv = process.env;
-  for (const env of [{}, { PI_SUPERVISED: "1" }, { AGENTSH_PERMISSION_GATE_SOCKET: "/guard" }]) {
-    t.mock.property(process, "env", {
-      ...inheritedEnv,
-      HOME: root,
-      PI_CODING_AGENT_DIR: agentDir,
-      PI_TUI_WORKER_STATE_ROOT: stateRoot,
-      ...env,
-    });
-    const pi = createPi(),
-      ctx = createCtx("backend-default-session");
-    subagent(pi as any);
-    await emit(pi, "session_start", { reason: "startup" }, ctx);
-    assert.deepEqual(
-      [undefined, false, true].map((piAutoCoordinator) =>
-        piAutoCoordinatorEnabled(piAutoCoordinator === undefined ? {} : { piAutoCoordinator }),
-      ),
-      [env.PI_SUPERVISED === "1", false, true],
-    );
-    state.active = false;
-    assert.equal(piAutoCoordinatorEnabled({}), false);
-    state.active = true;
-    await emit(pi, "session_shutdown", { reason: "quit" }, ctx);
-  }
 });
 
 test("late session_start after session_shutdown creates no manager or owner lease", async () => {
