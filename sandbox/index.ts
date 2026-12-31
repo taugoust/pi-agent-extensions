@@ -10,6 +10,7 @@
 import { sandboxSetting } from "./settings.js";
 import { registerForgeTokenRedactions } from "../shared/forge-token-values.ts";
 import { redactToolResult } from "../shared/redact-tool-result.ts";
+import { redactCommandLine } from "../shared/redact-command.ts";
 import {
   initialState as initialWatchGrantState,
   step as stepWatchGrant,
@@ -4962,6 +4963,7 @@ function grantGuidance(kind: string, target: string, reason: string, state: Supe
 
 function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
   return {
+    maskKnownSecrets: redactCommandLine,
     setExecutionTarget(target) {
       state.executionTarget = { ...target };
     },

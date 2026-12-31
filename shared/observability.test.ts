@@ -7,6 +7,7 @@ import stamp, { stampRecords } from "../stamp/index.ts";
 import progress from "../progress/index.ts";
 import cache from "../cache-hit-monitor/index.ts";
 import { OBSERVABILITY_KEY, displayText } from "./observability.ts";
+import { registerKnownSecretValues } from "./redact-command.ts";
 import {
   prepareProgressArguments,
   reconstructProgress,
@@ -161,6 +162,8 @@ test(
       expect((await f.service.progress.snapshot({ sessionId: "session-1" })).data.steps).toEqual(
         params.steps,
       );
+      registerKnownSecretValues(["observability/+token"]);
+      expect(f.service.maskKnownSecrets("out observability/+token")).toBe("out ***");
       const concurrentSteps = [
         { text: "one", status: "in_progress" },
         { text: "two", status: "in_progress" },
