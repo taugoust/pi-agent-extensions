@@ -313,6 +313,16 @@ test("strict worker inventory refuses incomplete owned observations", async (t) 
   await assert.rejects(service.listReadOnlyOwners([{ sessionId: "worker" }], undefined, true));
 });
 
+test("strict worker inventory skips an owner index entry whose job is gone", async (t) => {
+  const f = await fixture(t);
+  const service = f.manager();
+  await rm(f.store.jobDir(f.record.metadata.id), { recursive: true });
+  assert.deepEqual(
+    await service.listReadOnlyOwners([{ sessionId: "worker" }], undefined, true),
+    [],
+  );
+});
+
 test("unknown CPU and failed liveness queries never become stall or death", async (t) => {
   const f = await fixture(t);
   const service = f.manager();

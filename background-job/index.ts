@@ -48,6 +48,7 @@ import {
   BackgroundJobNotFoundError,
   ReapReservation,
   withReapReservation,
+  nodeExecutable,
   resolveExecutable,
   sanitizeOutput,
   type AdoptionGate,
@@ -785,10 +786,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
         const stateRoot = join(getAgentDir(), "state", "background-jobs-v1");
         const store = new JobStore(stateRoot, runtimeRoot(stateRoot));
         await store.initialize(false);
-        const [tmux, node] = await Promise.all([
-          resolveExecutable("tmux"),
-          resolveExecutable("node"),
-        ]);
+        const [tmux, node] = await Promise.all([resolveExecutable("tmux"), nodeExecutable()]);
         const backend = new SystemdBackend(store, tmux, node, runnerPath());
         const service = new BackgroundJobManager(store, backend);
         if (startup.kind === "full") {
@@ -858,7 +856,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
     // records without initializing writable store/config state on a read RPC.
     const stateRoot = join(getAgentDir(), "state", "background-jobs-v1");
     const store = new JobStore(stateRoot, runtimeRoot(stateRoot));
-    const [tmux, node] = await Promise.all([resolveExecutable("tmux"), resolveExecutable("node")]);
+    const [tmux, node] = await Promise.all([resolveExecutable("tmux"), nodeExecutable()]);
     const backend = new SystemdBackend(store, tmux, node, runnerPath());
     return new BackgroundJobManager(store, backend);
   };

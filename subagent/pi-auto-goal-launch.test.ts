@@ -108,6 +108,23 @@ test("pi-auto attempt bindings retain origin branch but capture fresh HEAD", asy
   }
 });
 
+test("a Pi Auto Goal refuses to start on the branch its remote treats as default", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-auto-default-branch-"));
+  try {
+    const source = await gitRepository(root, "source");
+    const clone = join(root, "repo");
+    await exec("git", ["clone", "-q", source, clone]);
+    await assert.rejects(buildPiAutoRepositoryBindings([clone]));
+    await exec("git", ["-C", clone, "switch", "-q", "-c", "feature"]);
+    await exec("git", ["-C", clone, "config", "branch.feature.remote", "origin"]);
+    await exec("git", ["-C", clone, "config", "branch.feature.merge", "refs/heads/feature"]);
+    const [binding] = await buildPiAutoRepositoryBindings([clone]);
+    assert.equal(binding!.assigned_branch, "feature");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("pi-auto helper starts the regular worker lifecycle exactly once", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-auto-helper-"));
   const directory = join(root, "worker");
