@@ -1253,6 +1253,7 @@ function showApprovalPrompt(
   approval: ApprovalRequest,
   choices: ApprovalChoice[],
   signal: AbortSignal,
+  handled: Promise<void>,
 ): Promise<string | undefined> {
   const presentation = approvalPresentation(approval);
   const title = [presentation.title, ...presentation.details].join("\n");
@@ -1263,9 +1264,11 @@ function showApprovalPrompt(
         ? undefined
         : showTerminalApprovalPrompt(state, presentation, choices, localSignal),
     );
+    // The next terminal prompt waits until this approval is resolved and reconciled. A
+    // session-scoped answer can cover the next one, which reconciliation then withdraws.
     state.promptChain = result.then(
-      () => undefined,
-      () => undefined,
+      () => handled,
+      () => handled,
     );
     return result;
   };
@@ -3687,6 +3690,8 @@ function syncPendingApprovals(
 async function promptApproval(state: SupervisorState, approval: ApprovalRequest) {
   const ctx = state.ctx;
   const controller = new AbortController();
+  let release!: () => void;
+  const handled = new Promise<void>((resolve) => (release = resolve));
   const start = approvalStep(state, {
     type: "human-start",
     id: approval.id,
@@ -3697,7 +3702,7 @@ async function promptApproval(state: SupervisorState, approval: ApprovalRequest)
   try {
     const choices = approvalChoices(approval);
     ringApprovalBell();
-    const choice = await showApprovalPrompt(state, approval, choices, controller.signal);
+    const choice = await showApprovalPrompt(state, approval, choices, controller.signal, handled);
     if (approvalStep(state, { type: "human-choice", aborted: controller.signal.aborted }).rejection)
       return;
     const resolution = resolveChoice(choices, choice);
@@ -3756,6 +3761,7 @@ async function promptApproval(state: SupervisorState, approval: ApprovalRequest)
     notify(ctx, `AgentSH approval handling failed: ${state.lastError}`, "error");
   } finally {
     approvalStep(state, { type: "human-finish", id: approval.id, token: controller });
+    release();
   }
 }
 
