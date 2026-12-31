@@ -1801,7 +1801,10 @@ export default function (pi: ExtensionAPI) {
       requires_guidance: true,
       message:
         `${record.input.kind}: ${prompt}\nAnswer ` +
-        `with guidance reply, escalate or human using handle ${guidanceHandle(record)}.`,
+        // Only a worker questionnaire can go to the user. A guidance question is answered here.
+        (record.input.kind === "human"
+          ? `with guidance human, reply or escalate using handle ${guidanceHandle(record)}.`
+          : `with guidance reply or escalate using handle ${guidanceHandle(record)}.`),
     };
   };
   const guidanceRoot = path.join(getAgentDir(), "state", "coordinator-guidance-v1");

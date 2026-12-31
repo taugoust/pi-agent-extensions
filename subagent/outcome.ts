@@ -245,19 +245,20 @@ export function validateTaskOutcome(v: any, expected: string[] = []): TaskOutcom
   }
   if (["partial", "blocked", "checkpointed"].includes(v.state) && !v.next_action)
     throw new Error("Incomplete outcomes require next_action");
+  if (v.continuation !== undefined && !["routine", "needs_input"].includes(v.continuation))
+    throw new Error("continuation must be routine or needs_input");
   if (
-    v.continuation !== undefined &&
-    (!["routine", "needs_input"].includes(v.continuation) || v.state !== "partial")
-  )
-    throw new Error("continuation is only valid on partial outcomes (routine or needs_input)");
-  if (
+    v.state === "partial" &&
     v.continuation === "routine" &&
     (!v.remaining.length || v.acceptance.some((a: any) => a.status === "failed"))
   )
     throw new Error("Routine continuation requires remaining work and no failed acceptance checks");
   if (Buffer.byteLength(JSON.stringify(v)) > MAX_TASK_OUTCOME_BYTES)
     throw new Error("Outcome exceeds 128 KiB");
-  return JSON.parse(JSON.stringify(v));
+  const outcome = JSON.parse(JSON.stringify(v));
+  // Continuation only means something on a partial outcome. Elsewhere it is ignored, not refused.
+  if (outcome.state !== "partial") delete outcome.continuation;
+  return outcome;
 }
 export function readTaskOutcome(file: string, expected: string[] = []): TaskOutcome | undefined {
   let fd: number;

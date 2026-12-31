@@ -37,22 +37,27 @@ export function subagentTmuxName(task: string, name?: string): string {
 
 export const SUBAGENT_DISPLAY_NAME_MAX_LENGTH = 80;
 
-/** Human presentation only: never use this value to authorize or route a worker. */
+/** Human presentation only: never use this value to authorize or route a worker. A longer
+ * label is shortened to its first four words rather than refused, so a launch never fails on
+ * its name. */
 export function validateSubagentDisplayName(value: unknown): string | undefined {
   if (value === undefined) return undefined;
-  if (
-    typeof value !== "string" ||
-    value.length > SUBAGENT_DISPLAY_NAME_MAX_LENGTH ||
-    value !== value.trim() ||
-    !value ||
-    /[\p{Cc}\p{Cf}]/u.test(value) ||
-    value.split(/\s+/u).length > 4
-  ) {
-    throw new Error(
-      "Subagent displayName must be 1–4 words, at most 80 characters, without control characters",
-    );
+  const words =
+    typeof value === "string"
+      ? value
+          .replace(/[\p{Cc}\p{Cf}]/gu, " ")
+          .trim()
+          .split(/\s+/u)
+          .filter(Boolean)
+      : [];
+  let result = "";
+  for (const word of words.slice(0, 4)) {
+    const next = result ? `${result} ${word}` : word;
+    if (next.length > SUBAGENT_DISPLAY_NAME_MAX_LENGTH) break;
+    result = next;
   }
-  return value.replace(/\s+/gu, " ");
+  if (!result) throw new Error("Subagent displayName must contain a word, at most 80 characters");
+  return result;
 }
 
 /** Explicit parent wording wins; legacy name remains accepted without becoming identity. */

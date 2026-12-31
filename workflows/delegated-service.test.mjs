@@ -88,19 +88,9 @@ function deferred() {
   });
   return { promise, resolve };
 }
-async function bounded(promise) {
-  let timer;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(Error("Goal control blocked by discovery")), 4000);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
+// A control settling while discovery is still held proves it isn't blocked. A blocked control
+// never settles and fails at the per-test timeout. No wall-clock race on a busy builder (#1277).
+const bounded = (promise) => promise;
 function workflowSettled(lifetime) {
   const run = lifetime.run;
   let pending = Promise.resolve();
@@ -192,8 +182,10 @@ async function discoveryFixture(t, busy = true) {
     startedCwds,
     settled,
     releaseExecutor,
-    snapshot: (includeWorktrees) =>
-      bounded(service.handle({ ...identity, operation: "snapshot", includeWorktrees })),
+    snapshot: (includeWorktrees, inspectGoalId) =>
+      bounded(
+        service.handle({ ...identity, operation: "snapshot", includeWorktrees, inspectGoalId }),
+      ),
     send: (r) =>
       bounded(service.handle({ ...identity, operation: "start", requestId: randomUUID(), ...r })),
     reply: (r) =>
@@ -1275,9 +1267,13 @@ test("Taskwarrior question history is read-only in status and bridge snapshots",
     f.ctx,
   );
   assert.equal(Object.hasOwn(status.goal, "story"), false);
-  const snapshot = await f.snapshot();
+  // The list leaves out every Goal's question history. The inspected Goal carries all of it.
+  const listed = (await f.snapshot()).delegatedGoals.entries.find((entry) => entry.id === id);
+  assert.equal(listed.story.questionHistory, undefined);
+  assert.equal(listed.story.coverage.questionHistoryTruncated, true);
+  const inspected = await f.snapshot(false, id);
   assert.deepEqual(
-    snapshot.delegatedGoals.entries.find((entry) => entry.id === id).story.questionHistory,
+    inspected.delegatedGoals.entries.find((entry) => entry.id === id).story.questionHistory,
     goal.story.questionHistory,
   );
   assert.deepEqual(await backend.load(), state);

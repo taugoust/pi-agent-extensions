@@ -4592,6 +4592,7 @@ test("stalled-only job waits surface nonterminal evidence to the parent", async 
     assert.equal(child.needsAttention, true);
     assert.equal(notices.length, 1);
     assert.equal(notices[0].state, "waiting-on-stalled-jobs");
+    assert.equal(notices[0].wake_parent, undefined);
     assert.equal(notices[0].completion, undefined);
     assert.deepEqual(notices[0].stalled_jobs, jobs);
     assert.deepEqual(

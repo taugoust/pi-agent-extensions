@@ -148,11 +148,12 @@ export function installGuidance(
     description: [
       "Answer request_guidance questions from your own workers.",
       "list shows waiting requests, each with a handle.",
-      "Pass the handle to reply, escalate or human.",
+      "Pass the handle to reply, escalate or, for a worker questionnaire, human.",
       "reply takes a unique replyId and your answer, and resumes the worker.",
       "escalate sends a question outside your assignment to your parent.",
-      "human asks the user through the questionnaire, top level only, and returns the user's",
-      "answer. Leave the user's preferences to the user.",
+      "human shows a worker's questionnaire to the user, top level only, and returns the",
+      "user's answer. To ask the user about a plain guidance question, use questionnaire and",
+      "then reply. Leave the user's preferences to the user.",
       "Permission prompts are answered through the approval prompt, not guidance.",
       "Cancelled or unavailable requests can't be answered.",
     ].join(" "),
@@ -308,6 +309,11 @@ export function installGuidance(
             guidance: params.guidance,
           });
         } else {
+          if (params.operation === "human" && record && record.input.kind !== "human")
+            throw new Error(
+              "human only forwards a worker questionnaire. Answer this guidance with reply, " +
+                "after asking the user with questionnaire if needed, or escalate it",
+            );
           if (params.replyId !== undefined || params.guidance !== undefined)
             throw new Error("Escalation/human accepts no model answer fields");
           if (params.operation === "escalate") result = await broker.forward(target, signal);

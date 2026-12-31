@@ -350,11 +350,14 @@ async function readJson(path: string): Promise<unknown> {
     const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
     const after = await file.stat();
     if (bytesRead > MAX_JSON_BYTES) throw new Error(`${path} is oversized`);
+    // publishResult links a candidate into place and then removes the candidate name. That
+    // unlink lowers the link count and moves ctime without touching the content (#1353).
+    const unlinkedOnly = after.nlink < info.nlink;
     if (
       bytesRead !== info.size ||
       after.size !== info.size ||
       after.mtimeMs !== info.mtimeMs ||
-      after.ctimeMs !== info.ctimeMs ||
+      (after.ctimeMs !== info.ctimeMs && !unlinkedOnly) ||
       after.mode & 0o077 ||
       (process.getuid && after.uid !== process.getuid())
     )

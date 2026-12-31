@@ -274,7 +274,11 @@ export function validateJobParams(p: JobParams): void {
   if (!allowed[p.action]) throw new Error("Unknown background job action");
   for (const k of Object.keys(p))
     if (k !== "action" && !allowed[p.action].includes(k))
-      throw new Error(`${p.action} does not accept ${k}`);
+      throw new Error(
+        p.action === "start" && k === "timeout"
+          ? "start has no timeout field. Put `timeout <seconds>` in front of the command instead"
+          : `${p.action} does not accept ${k}`,
+      );
   for (const [k, min, max] of [
     ["lines", 1, 2000],
     ["limit", 1, 50],

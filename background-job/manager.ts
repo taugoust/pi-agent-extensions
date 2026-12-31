@@ -516,6 +516,9 @@ export async function resolveExecutable(
   throw new Error(`Required executable not found in PATH: ${name}`);
 }
 
+/** Above this many owner sessions, a listing may read the job root instead of each owner index. */
+const MANY_JOB_OWNERS = 64;
+
 export class BackgroundJobNotFoundError extends Error {
   readonly code = "BACKGROUND_JOB_NOT_FOUND";
 
@@ -1821,17 +1824,24 @@ export class BackgroundJobManager {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
       throw error;
     }
-    const ids = [
-      ...new Set(
-        (
-          await Promise.all(
-            [...new Set(owners.map((owner) => owner.sessionId))].map((sessionId) =>
-              this.store.listOwnerIds(sessionId, proofs),
+    const sessions = [...new Set(owners.map((owner) => owner.sessionId))];
+    // A long-lived Main reaches thousands of retained worker sessions but holds few jobs. Reading
+    // every job's metadata then beats one owner index per session. Ownership is decided below
+    // from each job's own metadata either way; the jobs root is already a change proof.
+    const stored =
+      sessions.length > MANY_JOB_OWNERS ? await this.store.listIdsReadOnly() : undefined;
+    const ids =
+      stored && sessions.length > stored.length
+        ? stored
+        : [
+            ...new Set(
+              (
+                await Promise.all(
+                  sessions.map((sessionId) => this.store.listOwnerIds(sessionId, proofs)),
+                )
+              ).flat(),
             ),
-          )
-        ).flat(),
-      ),
-    ];
+          ];
     if (ids.length > 20000) throw new Error("Read-only jobs capacity exceeded");
     const records: JobRecord[] = [];
     const scope = new Set(
