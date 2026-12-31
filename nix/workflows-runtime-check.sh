@@ -103,7 +103,8 @@ for i in "${!tests[@]}"; do
 done
 # Match Pi's genuine SDK aliases for raw Node fixtures as well as loaded extensions.
 node --experimental-transform-types --import "$source_root/nix/workflows-sdk-resolver.mjs" \
-  --import "$source_root/tests/taskwarrior-store-fixture.ts" --test --test-timeout=120000 "${tests[@]}"
+  --import "$source_root/tests/taskwarrior-store-fixture.ts" \
+  --test --test-timeout=120000 "${tests[@]}"
 probe="$source_root/tests/package-load.mjs"
 timeout 150s node "$probe" "$pi_package/bin/pi" \
   "$bundle/index.ts" --expect goal worktree tasks !background

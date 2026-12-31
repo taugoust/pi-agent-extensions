@@ -170,8 +170,8 @@ for (const mode of ["active-manual", "paused-auto"] as const)
       writeFileSync(join(worktree, ".dev", "evidence.txt"), "keep me\n");
 
       // Automatic retirement waits while the Goal remains active.
-      dead = true;
       await saveGoal(owner, entryId, "active", group);
+      dead = true;
       await manager.refresh(owner);
       assert.notEqual(child.reaped, true, "the attempt of an active Goal stays");
 
