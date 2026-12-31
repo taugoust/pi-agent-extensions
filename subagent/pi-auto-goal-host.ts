@@ -1,12 +1,7 @@
 import { createHash } from "node:crypto";
 import { dirname, isAbsolute, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import {
-  currentAgentSH,
-  type AgentSHPiAPI,
-  type AgentSHTransportAuthentication,
-  type PiAutoGoalHostBinding,
-} from "../sandbox/api.ts";
+import { currentAgentSH, type AgentSHPiAPI, type PiAutoGoalHostBinding } from "../sandbox/api.ts";
 import { managedGoalBinding } from "./managed-goal.ts";
 import { validatePiAutoWorkerManifest } from "./pi-auto-goal-receipt.ts";
 import { privateDirectory, readPrivateJson, TuiWorkerStore } from "./tui-worker-store.ts";
@@ -168,31 +163,20 @@ export function workerCommandAuthority(
 ): boolean {
   if (manifest.launchMode === "agentsh-child") {
     const child = manifest.agentSHChildEnvironment;
-    const supervisor = bridge?.getSupervisorState();
-    if (
-      !bridge?.getSupervisorTransportAuthentication ||
-      !child ||
-      supervisor?.active !== true ||
-      supervisor.protocol !== "rest" ||
-      !["connected", "pending"].includes(supervisor.status)
-    )
-      return false;
-    let auth: AgentSHTransportAuthentication;
     try {
-      auth = bridge.getSupervisorTransportAuthentication();
+      const auth = bridge?.getSupervisorTransportAuthentication?.();
+      return Boolean(
+        child?.AGENTSH_CHILD_CAPABILITY &&
+        auth?.headers["X-AgentSH-Child-Capability"] === child.AGENTSH_CHILD_CAPABILITY &&
+        auth.socketPath === child.AGENTSH_SESSION_SUPERVISOR &&
+        auth.sessionId === child.AGENTSH_SESSION_ID &&
+        String(auth.generation) === child.AGENTSH_SESSION_SUPERVISOR_GENERATION &&
+        auth.incarnationId === child.AGENTSH_SESSION_SUPERVISOR_INCARNATION,
+      );
     } catch (error) {
-      // Matched by name. A retained client can come from another module instance after /reload.
-      if (error instanceof Error && error.name === "AgentSHCredentialMismatchError") return false;
+      if (error instanceof Error && error.name === "AgentSHNoTransportAuthorityError") return false;
       throw error;
     }
-    return Boolean(
-      child.AGENTSH_CHILD_CAPABILITY &&
-      auth.headers["X-AgentSH-Child-Capability"] === child.AGENTSH_CHILD_CAPABILITY &&
-      auth.socketPath === child.AGENTSH_SESSION_SUPERVISOR &&
-      auth.sessionId === child.AGENTSH_SESSION_ID &&
-      String(auth.generation) === child.AGENTSH_SESSION_SUPERVISOR_GENERATION &&
-      auth.incarnationId === child.AGENTSH_SESSION_SUPERVISOR_INCARNATION,
-    );
   }
   return manifest.assignedGoal?.backend === "pi-auto"
     ? piAutoGoalCommandAuthority(manifest, bridge, env)

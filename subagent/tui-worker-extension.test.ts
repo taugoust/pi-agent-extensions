@@ -767,7 +767,10 @@ for (const launchMode of ["guard-only", "agentsh-child"] as const)
     const release = installAgentSH({
       getSupervisorState: () => ({ active: attached, protocol: "rest", status: "connected" }),
       getSupervisorTransportAuthentication: () => {
-        if (!attached) throw new Error("Not attached");
+        if (!attached)
+          throw Object.assign(new Error("Not attached"), {
+            name: "AgentSHNoTransportAuthorityError",
+          });
         return {
           socketPath: "/child.sock",
           sessionId: "session",
