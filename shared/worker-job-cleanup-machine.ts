@@ -98,6 +98,9 @@ export function initial(kind: State["kind"], sessionId?: string): State {
 }
 
 const adopted = (record: JobRecord) => !!(record.metadata.pane || record.metadata.observed);
+/** A finished adopted job watches nothing: dropping its record touches no pane or process. */
+export const finishedAdopted = (record: JobRecord) =>
+  adopted(record) && !!record.result && !["starting", "running"].includes(record.status);
 const active = (record: JobRecord, sessionId?: string) =>
   record.metadata.sessionId === sessionId &&
   !record.metadata.infrastructure &&
@@ -228,9 +231,12 @@ export function step(state: State, event: Event): Decision {
         );
       }
       if (event.mode === "reap") {
+        // A finished adopted job keeps its evidence like any other; only its record is dropped.
         const blocked = event.records.filter(
           (record) =>
-            !record.result || ["running", "starting"].includes(record.status) || adopted(record),
+            !record.result ||
+            ["running", "starting"].includes(record.status) ||
+            (adopted(record) && !finishedAdopted(record)),
         );
         if (blocked.length)
           return reject(
@@ -245,7 +251,7 @@ export function step(state: State, event: Event): Decision {
         );
       }
       for (const record of event.records) {
-        if (event.mode === "dead" && adopted(record))
+        if (event.mode === "dead" && adopted(record) && !finishedAdopted(record))
           return reject("Adopted jobs need explicit user cleanup before worker reap.", true);
         if (
           event.mode === "dead" &&
@@ -281,7 +287,8 @@ export function step(state: State, event: Event): Decision {
     case "dead-record":
       if (state.kind !== "session" || state.phase !== "draining" || state.mode !== "dead")
         return invalid();
-      if (!event.record) return accept("skip");
+      // A finished adopted job has nothing to cancel. Reap keeps its evidence first.
+      if (!event.record || finishedAdopted(event.record)) return accept("skip");
       if (
         adopted(event.record) ||
         event.owner !== "dead" ||

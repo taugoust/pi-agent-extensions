@@ -22,6 +22,7 @@ import {
   prepareSessionRoutingRequest,
   getConfiguredSessionModelReference,
   isInheritedSessionRouting,
+  physicalSessionProvider,
   resolveSessionPhysicalModelReference,
   currentOwnerRoutingProfile,
   readInheritedSessionRoutingProfile,
@@ -303,7 +304,6 @@ export default function accountsExtension(
   validateProviderSet(providers, dependencies.providers === undefined);
   const adapters = new Map(providers.map((provider) => [provider.id, provider]));
   const sessionOwners = new WeakMap<ExtensionContext["sessionManager"], SessionSelectionOwner>();
-  const explicitModelProviders = new WeakMap<ExtensionContext["sessionManager"], string>();
   const codexGates = new WeakMap<
     object,
     {
@@ -1146,12 +1146,18 @@ export default function accountsExtension(
           throw new Error("Accounts routing owner is stale. Request blocked.");
         const inherited = readInheritedSessionRoutingProfile(ctx);
         if (inherited) {
+          // The selected model decides the provider. The parent's account only applies on its
+          // own provider, so a worker model on another provider keeps its model (#1374).
           const role = getConfiguredSessionModelReference(ctx);
-          const physical = role && ctx.modelRegistry.find(inherited.providerId, role.id);
-          if (!physical || physical.api === "pi-virtual")
+          const physical = role && ctx.modelRegistry.find(role.provider, role.id);
+          if (!role || !physical || physical.api === "pi-virtual")
             throw new Error("Inherited physical role model is unavailable. Request blocked.");
           const providerId = toProviderId(inherited.providerId);
-          if (providerId) {
+          if (!providerId && inherited.accountId !== null)
+            throw new Error("Inherited account provider is unsupported. Request blocked.");
+          const follows = role.provider === inherited.providerId;
+          restoreOwnSelections(owner, follows ? providerId : undefined);
+          if (follows && providerId) {
             const previousAccount = owner.selections[providerId] ?? null;
             if (previousAccount !== inherited.accountId) {
               owner.selections = setAccountSelection(
@@ -1174,8 +1180,7 @@ export default function accountsExtension(
                 (result?.status !== "active" || result.accountName !== inherited.accountId))
             )
               throw new Error("Inherited account activation failed. Request blocked.");
-          } else if (inherited.accountId !== null)
-            throw new Error("Inherited account provider is unsupported. Request blocked.");
+          }
           const previousProfile = owner.routingProfile;
           owner.routingProfile = inherited;
           owner.routingProviderId = providerId;
@@ -1194,6 +1199,26 @@ export default function accountsExtension(
     });
     owner.ready = initializeOwner(owner, ctx);
     return owner;
+  };
+
+  // A worker follows its parent's account only on the provider its role model shares with the
+  // parent. Every other provider uses the worker's own saved selection, which is what a reload
+  // restores, so a running worker and a reloaded one use the same account (#1377).
+  const restoreOwnSelections = (
+    owner: SessionSelectionOwner,
+    followed: AccountProviderId | undefined,
+  ): void => {
+    const restored = restoreAccountSelections(owner.sessionManager.getBranch(), owner.sessionId);
+    for (const provider of providers) {
+      if (provider.id === followed) continue;
+      const own = restored.status === "loaded" ? (restored.selections[provider.id] ?? null) : null;
+      if ((owner.selections[provider.id] ?? null) === own) continue;
+      owner.selections = setAccountSelection(owner.selections, provider.id, own);
+      owner.selectionRevisions.set(
+        provider.id,
+        (owner.selectionRevisions.get(provider.id) ?? 0) + 1,
+      );
+    }
   };
 
   const ensureSessionOwner = async (ctx: ExtensionContext): Promise<SessionSelectionOwner> => {
@@ -1367,13 +1392,13 @@ export default function accountsExtension(
     if (getSessionModelRequestProfile(model)) return model;
     const role = getConfiguredSessionModelReference(owner.context);
     if (!role || role.provider !== model.provider || role.id !== model.id) return model;
+    // A worker model on another provider than its parent's keeps its model (#413, #1374).
     const inherited = readInheritedSessionRoutingProfile(owner.context);
-    if (
-      inherited &&
-      inherited.providerId !== role.provider &&
-      explicitModelProviders.get(owner.sessionManager) === role.provider
-    )
+    if (inherited && inherited.providerId !== role.provider) {
+      // This still runs the inherited checks and drops the parent's account (#1377).
+      await prepareSessionRoutingRequest(owner.context);
       return model;
+    }
     const profile = await prepareSessionRoutingRequest(owner.context);
     if (!profile) throw new Error("Session routing unavailable. Request blocked.");
     const physical = owner.context.modelRegistry.find(profile.providerId, model.id);
@@ -1856,13 +1881,7 @@ export default function accountsExtension(
   pi.on("model_select", async (event, ctx) => {
     const owner = await ensureSessionOwner(ctx);
     if (!isOwnerCurrent(owner)) return;
-    const inherited = readInheritedSessionRoutingProfile(ctx);
-    if (inherited) {
-      if (event.model.provider === inherited.providerId)
-        explicitModelProviders.delete(owner.sessionManager);
-      else explicitModelProviders.set(owner.sessionManager, event.model.provider);
-      return;
-    }
+    if (readInheritedSessionRoutingProfile(ctx)) return;
     const providerId = toProviderId(event.model.provider);
     if (providerId) {
       const result = await syncProvider(providerId, ctx, owner, undefined, event.model);
@@ -1875,7 +1894,16 @@ export default function accountsExtension(
           "error",
         );
       }
-    } else updateStatus(ctx, owner.results, event.model);
+    } else {
+      // A provider without named accounts uses its default login. Publish it as startup does,
+      // so the profile never keeps naming a provider the session has left.
+      const physical = physicalSessionProvider({
+        model: event.model,
+        sessionManager: ctx.sessionManager,
+      });
+      if (physical) publishRoutingProfile(owner, ctx, physical, null);
+      updateStatus(ctx, owner.results, event.model);
+    }
   });
 
   pi.on("before_agent_start", async (_event, ctx) => {
