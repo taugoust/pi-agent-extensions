@@ -266,17 +266,27 @@ function savedGoalOutput(action: string, result: any): string {
   return JSON.stringify({ ...result, message });
 }
 
+export const PI_AUTO_SAVED_GOAL_GUIDELINE =
+  "When the user asks to start a Goal, or for work that ends in a PR, create a saved Goal with " +
+  "goal_manage scope saved, then start it. It runs as a Pi Auto Goal with its own workers. " +
+  "Don't do that work yourself in this checkout.";
+export const PI_AUTO_PROGRESS_GUIDELINE =
+  "Don't use update_progress create for a Goal or a PR request. Save it with goal_manage " +
+  "scope saved instead.";
+
 /** Current-scope controls share the single runtime record; saved-scope controls
  * dispatch to the authenticated parent's independent Goal registry. */
 export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
   pi.on("before_agent_start", (event) => {
     if (
-      delegatedGoalExecutor?.hasLocalAuthenticatedFullBridge?.() &&
-      piAutoCoordinatorEnabled(runtime.settings.experimental)
+      !delegatedGoalExecutor?.hasLocalAuthenticatedFullBridge?.() ||
+      !piAutoCoordinatorEnabled(runtime.settings.experimental)
     )
-      event.systemPromptOptions.toolGuidelines.goal_manage?.push(
-        "Use goal_manage to save PR- or Goal-sized requests as Pi Auto Goals.",
-      );
+      return;
+    // update_progress create is listed first and otherwise wins for "start a Goal".
+    const guidelines = event.systemPromptOptions.toolGuidelines;
+    guidelines.update_progress?.push(PI_AUTO_PROGRESS_GUIDELINE);
+    guidelines.goal_manage?.push(PI_AUTO_SAVED_GOAL_GUIDELINE);
   });
   /** Reject fields that don't belong to a current-goal action. */
   function checkCurrentFields(params: Params) {
