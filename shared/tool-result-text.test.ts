@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { redactCommandLine, registerKnownSecretValues } from "./redact-command.ts";
 import {
   boundedToolResult,
   boundedToolResultText,
@@ -83,6 +84,28 @@ test("MCP resource text is readable but media data and metadata never leak", () 
       assert.doesNotMatch(normalizedToolResultText({ content: [block] }), /PRIVATE_BINARY/);
       assert.doesNotMatch(normalizedToolResultText(block), /PRIVATE_BINARY/);
     }
+});
+test("registered secrets are masked in output in raw and encoded forms", () => {
+  const token = "fixture/+credential=123";
+  const forms = [
+    token,
+    ...[token, `x-access-token:${token}`, `oauth2:${token}`, `alice:${token}`].map((value) =>
+      Buffer.from(value).toString("base64"),
+    ),
+  ];
+  registerKnownSecretValues([token.slice(0, 10), token, "", "ordi"], ["alice"]);
+  for (const form of forms.flatMap((value) => [value, encodeURIComponent(value)]))
+    assert.equal(redactCommandLine(`output ${form} ${form}`), "output *** ***");
+  assert.equal(redactCommandLine("ordinary output"), "ordinary output");
+});
+test("registered secrets are masked in unpadded base64url at every byte offset", () => {
+  const token = "fixture/+credential=123";
+  registerKnownSecretValues([token]);
+  for (const prefix of ["", "x", "xy"])
+    assert.equal(
+      redactCommandLine(`output ${Buffer.from(prefix + token).toString("base64url")} end`),
+      "output *** end",
+    );
 });
 test("serialized budget includes escaping and rejects invalid limits", () => {
   const result = boundedToolResult({

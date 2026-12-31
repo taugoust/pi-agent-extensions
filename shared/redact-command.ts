@@ -14,6 +14,62 @@ const TOKEN_FORMATS = [
   String.raw`AKIA[0-9A-Z]{16}`,
 ];
 
+const knownSecrets = new Set<string>();
+const knownTokens = new Set<string>();
+let knownForms: string[] = [];
+let knownPatterns: Array<{ cores: string[]; pattern: RegExp }> = [];
+
+const BASE64_CHAR = String.raw`(?:[A-Za-z0-9+/_-]|%[0-9A-Fa-f]{2})`;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Unpadded base64 of a token after 0, 1 or 2 bytes, in both alphabets. The bytes before the token
+ * share its first characters and the bytes after it share its last one, so those are wildcards.
+ */
+function alignedBase64Patterns(token: string): Array<{ cores: string[]; pattern: RegExp }> {
+  const bytes = Buffer.from(token);
+  return [0, 1, 2].flatMap((pad) => {
+    const data = Buffer.concat([Buffer.alloc(pad), bytes]);
+    const first = Math.ceil((pad * 8) / 6);
+    const whole = Math.floor((data.length * 8) / 6);
+    return (["base64", "base64url"] as const).map((alphabet) => {
+      const text = data.toString(alphabet).replace(/=+$/, "");
+      const inner = text.slice(first, whole);
+      const encoded = encodeURIComponent(inner);
+      const tail = text.length > whole ? `${BASE64_CHAR}(?:=|%3D){0,2}` : "";
+      const body = `(?:${escapeRegExp(inner)}|${escapeRegExp(encoded)})`;
+      const pattern = new RegExp(`${BASE64_CHAR}{${first}}${body}${tail}`, "g");
+      return { cores: [inner, encoded], pattern };
+    });
+  });
+}
+
+export function registerKnownSecretValues(
+  tokens: readonly string[],
+  users: readonly string[] = [],
+): void {
+  for (const token of tokens.filter((value) => value.length >= 8)) {
+    const forms = [
+      token,
+      ...[token, ...["x-access-token", "oauth2", ...users].map((user) => `${user}:${token}`)].map(
+        (value) => Buffer.from(value).toString("base64"),
+      ),
+    ];
+    for (const form of forms) {
+      knownSecrets.add(form);
+      knownSecrets.add(encodeURIComponent(form));
+    }
+    knownTokens.add(token);
+  }
+  knownForms = [...knownSecrets].sort((a, b) => b.length - a.length);
+  knownPatterns = [...knownTokens]
+    .sort((a, b) => b.length - a.length)
+    .flatMap((token) => alignedBase64Patterns(token));
+}
+
 const RULES: Array<[RegExp, string]> = [
   // scheme://user:password@host and scheme://token@host
   [/([a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:)[^\s/@]+@/gi, "$1***@"],
@@ -31,6 +87,9 @@ const RULES: Array<[RegExp, string]> = [
 
 export function redactCommandLine(text: string): string {
   let result = text;
+  for (const form of knownForms) result = result.replaceAll(form, "***");
+  for (const { cores, pattern } of knownPatterns)
+    if (cores.some((core) => result.includes(core))) result = result.replace(pattern, "***");
   for (const [pattern, replacement] of RULES) result = result.replace(pattern, replacement);
   return result;
 }
