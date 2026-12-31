@@ -1942,7 +1942,22 @@ export default function backgroundJob(pi: ExtensionAPI) {
             break;
           }
           case "status": {
-            const record = await service.get(requireJobId(params));
+            const id = requireJobId(params);
+            const record = await service.get(id).catch((error) => {
+              // A job this session saw, then auto-reaped after its output was read, is not an
+              // error to ask about again.
+              if (!(error instanceof BackgroundJobNotFoundError) || !reapedJobNames.has(id))
+                throw error;
+              return undefined;
+            });
+            if (!record) {
+              response = toolResult(`Job ${reapedJobNames.get(id)} was already reaped.`, {
+                action: params.action,
+                job_id: id,
+                status: "reaped",
+              });
+              break;
+            }
             owned(record);
             reapedJobNames.set(
               record.metadata.id,
@@ -2045,16 +2060,16 @@ export default function backgroundJob(pi: ExtensionAPI) {
               });
             } catch (error) {
               if (!(error instanceof BackgroundJobNotFoundError)) throw error;
-              response = toolResult(
-                error.message,
-                {
-                  action: params.action,
-                  job_id: id,
-                  error_code: error.code,
-                  reaped: false,
-                },
-                true,
-              );
+              // Reap is idempotent. A job already gone, usually auto-reaped after its output
+              // was read, needs nothing more.
+              response = toolResult("Job already reaped. Nothing to do.", {
+                action: params.action,
+                job_id: id,
+                ...(reapedJobNames.has(id) ? { name: reapedJobNames.get(id) } : {}),
+                error_code: error.code,
+                reaped: false,
+                already_reaped: true,
+              });
             }
             break;
           }
