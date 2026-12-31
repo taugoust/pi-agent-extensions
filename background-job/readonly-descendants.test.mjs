@@ -11,11 +11,12 @@ import {
   chmod,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 import { mock } from "node:test";
 import { JobStore } from "./store.js";
 import { BackgroundJobManager } from "./manager.js";
+import { WatchManager } from "./watch.js";
 import { TuiWorkerStore, atomicPrivateJson } from "../subagent/tui-worker-store.js";
 import { initializeNativeGroupStore } from "../subagent/native-group-store.js";
 import extension from "./index.js";
@@ -188,6 +189,18 @@ try {
   assert.equal(inventoryScans, 2, "the second page rescanned every job");
   assert.equal(second.revision, first.revision);
   BackgroundJobManager.prototype.listReadOnlyOwners = originalListOwners;
+  const watches = new WatchManager(boundedManager, "owner-0"),
+    id = `watch-${"1".repeat(24)}`;
+  await mkdir(watches.root, { recursive: true, mode: 0o700 });
+  const file = join(watches.root, id + ".json");
+  atomicPrivateJson(file, { version: 1, id, owner: "owner-0", status: "running", path: root });
+  assert.deepEqual(await api.watches({ sessionId: "owner-0" }), [
+    { watchId: id, name: basename(root), logPath: root },
+  ]);
+  await assert.rejects(api.watches({ sessionId: "foreign" }));
+  await watches.stop(id);
+  assert.deepEqual(await api.watches({ sessionId: "owner-0" }), []);
+  await rm(join(store.root, "watches"), { recursive: true });
   const all = [...first.items, ...second.items];
   assert.equal(all.length, 60);
   assert.equal(new Set(all.map((item) => item.jobId)).size, 60);
