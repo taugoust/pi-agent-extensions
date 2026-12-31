@@ -72,8 +72,9 @@ export default function reloadOnDeploy(pi: ExtensionAPI) {
   });
 
   // A Pi that is woken all the time is rarely idle when the timer fires. It is idle once a run
-  // has settled, so check then as well.
-  pi.on("agent_settled", async () => poll());
+  // has settled, so check then as well. A worker's run settles as it delivers, and a reload
+  // then would be a turn after its delivery, so workers keep to the timer.
+  if (!process.env.PI_TUI_WORKER_MANIFEST) pi.on("agent_settled", async () => poll());
 
   pi.on("session_shutdown", async () => {
     if (timer) clearInterval(timer);
