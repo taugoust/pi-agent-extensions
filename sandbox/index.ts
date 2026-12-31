@@ -86,7 +86,7 @@ import {
   approvalPresentation,
   approvalResolutionBody,
   approvalResolutionNeedsNotice,
-  approvalTitle,
+  approvalNoticeTitle,
   resolveChoice,
   type ApprovalChoice,
   type ApprovalRequest,
@@ -3731,7 +3731,7 @@ async function promptApproval(state: SupervisorState, approval: ApprovalRequest)
         ctx,
         `${approved ? "Approved" : "Denied"}${
           resolution.scope === "session" ? " for session" : ""
-        }: ${approvalTitle(approval)}`,
+        } ${approvalNoticeTitle(approval)}.`,
         approved ? "info" : "warning",
       );
     approvalStep(state, { type: "human-complete", id: approval.id });
@@ -3745,7 +3745,7 @@ async function promptApproval(state: SupervisorState, approval: ApprovalRequest)
     if (failure.route === "external") {
       notify(
         ctx,
-        `AgentSH approval already handled externally: ${approvalTitle(approval)}`,
+        `AgentSH approval already handled externally. ${approvalNoticeTitle(approval)}.`,
         "info",
       );
       return;
@@ -3923,20 +3923,13 @@ async function autoApproveOrPrompt(state: SupervisorState, approval: ApprovalReq
       token: controller,
       aborted: controller.signal.aborted,
     });
+    const title = approvalNoticeTitle(approval, `${decision.source}: ${decision.reason}`);
     switch (audited.route) {
       case "approved":
-        notify(
-          ctx,
-          `Auto-approved: ${approvalTitle(approval)} (${decision.source}: ${decision.reason})`,
-          "info",
-        );
+        notify(ctx, `Auto-approved ${title}.`, "info");
         break;
       case "denied":
-        notify(
-          ctx,
-          `Auto-denied Draft egress approval (${decision.source}): ${decision.reason}`,
-          "warning",
-        );
+        notify(ctx, `Auto-denied Draft egress ${title}.`, "warning");
         break;
       case "denial-error": {
         const failure =
