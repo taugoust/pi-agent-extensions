@@ -1690,6 +1690,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
                       // A late result belongs to the normal completion delivery path.
                       if (!deadline.aborted) {
                         if (record.result) await service.store.markNotified(id);
+                        if (record.status === "cancelled") await service.markCancelledRetrieved(id);
                         if (["completed", "failed", "cancelled", "lost"].includes(record.status)) {
                           quietState.consume(ctx, "job", id);
                           quietState.consume(ctx, "notification", `${id}:stall`);

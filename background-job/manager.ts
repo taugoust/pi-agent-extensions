@@ -636,6 +636,26 @@ export class BackgroundJobManager {
     });
   }
 
+  /** An owner's cancel is its answer to the job: start the same auto-reap timer a read does. */
+  async markCancelledRetrieved(id: string): Promise<void> {
+    await this.store.withJobLock(id, async () => {
+      const record = await this.get(id);
+      if (record.status !== "cancelled") return;
+      const retrieval = completionStep(
+        { kind: "retention", phase: "unread" },
+        {
+          type: "output-read",
+          terminal: true,
+          launch: !!record.launch,
+          pane: !!record.metadata.pane,
+          infrastructure: !!record.metadata.infrastructure,
+          verification: !!record.metadata.verification,
+        },
+      );
+      if (retrieval.effects.includes("mark-retrieved")) await this.store.markRetrieved(id);
+    });
+  }
+
   async markStallNotified(id: string, since: number): Promise<void> {
     await this.store.withJobLock(id, async () => {
       const state = await this.store.readProgress(id);
