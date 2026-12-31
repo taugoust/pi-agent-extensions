@@ -12,6 +12,8 @@ type Notice = {
   attachIfUnsent?: boolean;
   explicit?: boolean;
   wakeParent?: boolean;
+  /** The coordinator asks its parent to act, for example to land its work. */
+  ask?: boolean;
 };
 export type Offer = {
   id: number;
@@ -20,6 +22,7 @@ export type Offer = {
   report?: CoordinatorReport;
   explicit?: boolean;
   wakeParent?: boolean;
+  ask?: boolean;
 };
 type Observation = {
   event: ToolResultEvent;
@@ -281,6 +284,7 @@ function nextOffer(state: State): Result {
     report,
     explicit: notice.explicit,
     wakeParent: notice.wakeParent,
+    ask: notice.ask,
   };
   return done({ ...state, phase: "offered", sequence: id, notices, offer }, [
     { type: "offer", offer },
@@ -318,6 +322,7 @@ function planResult(state: State, observation: Observation): Result {
           report: explicitReport,
           explicit: true,
           wakeParent: event.input.wake_parent === true,
+          ask: event.input.wake_parent === true,
         });
       }
       notices.push({
@@ -344,6 +349,7 @@ function planResult(state: State, observation: Observation): Result {
           report: { identity, message },
           explicit: true,
           wakeParent: event.input.wake_parent === true,
+          ask: event.input.wake_parent === true,
         });
       }
     } else if (event.toolName === "goal_wait") {
@@ -361,6 +367,7 @@ function planResult(state: State, observation: Observation): Result {
           report,
           attachIfUnsent: true,
           wakeParent: ask !== "",
+          ask: ask !== "",
         });
       }
     }

@@ -4044,8 +4044,23 @@ test("a Pi Auto coordinator's wait notice tells Main how to land its Goal", asyn
       try {
         f.worker.running();
         // goal_wait with notify_parent wakes the parent without a guidance request.
+        // A checklist change that wakes the parent is no ask: Pi must not land yet.
+        f.worker.notification({
+          message: "Coordinator checklist changed: Publish (blocked)",
+          requires_guidance: false,
+          wake_parent: true,
+        });
+        f.worker.conversationTool("end", {
+          toolCallId: "checklist-tool",
+          name: "update_progress",
+          result: { steps: [] },
+        });
+        await f.manager.observe(f.group, child);
+        await parent.flush();
+        assert.equal(parent.updates.length, 1);
+        assert.equal(parent.updates[0].owner_steps, undefined);
         const message = "Coordinator is waiting for you. Please publish the branch.";
-        f.worker.notification({ message, requires_guidance: false, wake_parent: true });
+        f.worker.notification({ message, requires_guidance: false, wake_parent: true, ask: true });
         f.worker.conversationTool("end", {
           toolCallId: "next-tool",
           name: "update_progress",
@@ -4053,11 +4068,11 @@ test("a Pi Auto coordinator's wait notice tells Main how to land its Goal", asyn
         });
         await f.manager.observe(f.group, child);
         await parent.flush();
-        assert.equal(parent.updates.length, 1);
+        assert.equal(parent.updates.length, 2);
         // The steps are Pi's own field, so the worker's text stays as it wrote it.
-        assert.equal(parent.updates[0].message, message);
+        assert.equal(parent.updates[1].message, message);
         assert.equal(
-          parent.updates[0].owner_steps?.includes(assignedGoal.entryId) === true,
+          parent.updates[1].owner_steps?.includes(assignedGoal.entryId) === true,
           backend === "pi-auto",
         );
       } finally {
