@@ -1860,9 +1860,16 @@ export class BackgroundJobManager {
           const id = ids[next++]!;
           try {
             proofs?.add(this.store.jobDir(id));
-            privateDirectory(this.store.jobDir(id));
             proofs?.add(this.store.path(id, "metadata.json"));
-            const metadata = await this.store.readMetadata(id);
+            let metadata: JobMetadata;
+            try {
+              privateDirectory(this.store.jobDir(id));
+              metadata = await this.store.readMetadata(id);
+            } catch (error) {
+              // An owner index entry outlives a reaped job, and precedes one being created.
+              if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+              throw error;
+            }
             if (strict && metadata.id !== id) throw new Error("Job progress identity changed");
             if (metadata.id !== id || !owned(metadata)) continue;
             bytes += Buffer.byteLength(JSON.stringify(metadata));
