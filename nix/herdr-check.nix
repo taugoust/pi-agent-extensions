@@ -44,8 +44,11 @@ pkgs.runCommand "herdr-check"
     (cd ${self} && xargs -0 cp --parents --no-preserve=mode -t "$build") <closure
     grep -z '\.ts$' closure | xargs -0 tsc --rewriteRelativeImportExtensions --noCheck \
       --skipLibCheck --module nodenext --moduleResolution nodenext --target es2022
-    mkdir -p node_modules/@earendil-works systemd-bin
+    mkdir -p node_modules/@earendil-works node_modules/@sinclair/typebox systemd-bin
     ln -s ${pi}/lib/node_modules/@earendil-works/pi-coding-agent node_modules/@earendil-works/
+    printf '%s\n' '{"type":"module","main":"index.js"}' \
+      >node_modules/@sinclair/typebox/package.json
+    cp ${./background-job-check/typebox.mjs} node_modules/@sinclair/typebox/index.js
     install -m 755 ${./fake-systemd.py} systemd-bin/systemd-run
     patchShebangs systemd-bin
     ln -s systemd-run systemd-bin/systemctl
