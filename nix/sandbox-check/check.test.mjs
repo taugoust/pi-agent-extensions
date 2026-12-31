@@ -7453,6 +7453,7 @@ process.stdin.on("end", () => {
         assert(!message.includes("/nix/store/"));
         assert(message.length <= 290);
       } finally {
+        delete process.env.PI_AGENTSH_AUTO_APPROVALS;
         await shutdownSession(pi);
         await server.close();
       }

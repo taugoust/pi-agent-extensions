@@ -252,6 +252,23 @@ assert.equal(
   "old",
   "HTTP error download replaced its destination",
 );
+// A legacy supervisor reports a normal nonzero exit as a failure with no kind.
+const legacyApi = {
+  ...api,
+  async exec(request, options) {
+    const result = await api.exec(request, options);
+    if (result.exitCode === 0) return result;
+    const failure = { code: "E_COMMAND_FAILED", message: "exit 66", source: "legacy" };
+    return { ...result, normalizedFailure: failure };
+  },
+};
+const legacyDownload = await backend.executeAgentSHFetch(legacyApi, {
+  ...common,
+  url: base + "/notfound",
+  maxBodyBytes: 1024,
+  outputPath,
+});
+assert.equal(legacyDownload.status, 404);
 await assert.rejects(
   backend.executeAgentSHFetch(api, {
     ...common,

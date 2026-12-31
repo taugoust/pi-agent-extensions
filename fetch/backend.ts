@@ -218,7 +218,12 @@ ${finalStatus}`;
     { signal: request.signal },
   );
   const failure = result.normalizedFailure;
-  if (failure && failure.failureKind !== "child_exit") {
+  if (
+    failure &&
+    (failure.commandStarted === false ||
+      failure.failureKind === "policy_or_approval_denial" ||
+      failure.failureKind === "pre_exec_enforcement")
+  ) {
     const disposition = failure.failureKind === "policy_or_approval_denial" ? "denied" : "blocked";
     throw new Error(
       `AgentSH fetch ${disposition} for ${new URL(request.url).host}. ` +
@@ -249,13 +254,14 @@ ${finalStatus}`;
   const curlError = Buffer.from(fields[6] || "", "base64")
     .toString("utf8")
     .trim();
-  // The AgentSH proxy answers a denied CONNECT itself, so no response reached curl.
+  // A proxy that rejects CONNECT answers itself, so no upstream response reached curl.
   const connectStatus = Number(fields[7] || 0);
   if (curlStatus !== 0 && reportedStatus === 0 && connectStatus >= 400) {
-    const disposition = connectStatus === 403 ? "denied" : "blocked";
+    const host = new URL(request.url).host;
     throw new Error(
-      `AgentSH fetch ${disposition} for ${new URL(request.url).host}. ` +
-        `The proxy refused the connection with HTTP ${connectStatus}.`,
+      connectStatus === 403
+        ? `AgentSH fetch blocked for ${host}. The proxy refused the connection with HTTP 403.`
+        : `AgentSH fetch failed for ${host}. The proxy returned HTTP ${connectStatus}.`,
     );
   }
   const parsed = parseHeaderBlocks(headerText);
