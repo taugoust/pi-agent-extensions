@@ -765,6 +765,7 @@ for (const launchMode of ["guard-only", "agentsh-child"] as const)
     const manifestPath = store.path("manifest.json");
     let attached = false;
     const release = installAgentSH({
+      getSupervisorState: () => ({ active: attached, protocol: "rest", status: "connected" }),
       getSupervisorTransportAuthentication: () => {
         if (!attached) throw new Error("Not attached");
         return {
