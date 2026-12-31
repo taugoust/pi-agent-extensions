@@ -14,14 +14,16 @@ assert builtins.elem tier [
 let
   sdk = self.packages.${pkgs.stdenv.hostPlatform.system}.pi.override { useBun = false; };
   deep = tier == "deep";
-  innerSeconds = if deep then 7470 else 420;
-  outerSeconds = if deep then 7500 else 450;
+  # CPU-second budget of the checker process itself, which parses and compares every graph.
+  # Regular measured about 75 CPU seconds.
+  checkerCpuSeconds = if deep then 7200 else 300;
 in
 pkgs.runCommand (if deep then "lifecycle-recovery-deep" else "spec-lifecycle-recoverability")
   {
     nativeBuildInputs = [
       pkgs.coreutils
       pkgs.git
+      pkgs.ps
       pkgs.tmux
       (if pkgs.stdenv.hostPlatform.isDarwin then pkgs.flock else pkgs.util-linux)
       pkgs.nodejs
@@ -39,7 +41,7 @@ pkgs.runCommand (if deep then "lifecycle-recovery-deep" else "spec-lifecycle-rec
     TLA2TOOLS_JAR = tlc.jar;
     CLASSPATH = tlc.classpath;
     TLX_PATH = "${apalache-tla-modules}/tla2sany/StandardModules";
-    # Per-process budgets. The outer timeout also bounds a failing checker subprocess.
+    # Per-process memory budgets.
     TLX_MAXMEM = "1024";
     TLX_MAXDISK = "1024";
     # Fall back to dynamic values on a layout miss instead of repeatedly rebuilding the JIT.
@@ -62,8 +64,8 @@ pkgs.runCommand (if deep then "lifecycle-recovery-deep" else "spec-lifecycle-rec
     cp -r ${self} "$TMPDIR/src"
     chmod -R u+w "$TMPDIR/src"
     cd "$TMPDIR/src"
-    # Deep: six paired-engine runs, each at most 1200s, plus a 300s outer margin.
-    # Regular is bounded to 420/450s; deep is not a default flake check.
-    timeout --kill-after=10s ${toString outerSeconds}s node spec/lifecycle/tlc/check.mjs \
-      --tier ${tier} --timeout ${toString innerSeconds} --out "$out"
+    # No wall-clock limit, so builder load cannot decide the result. Every step has a CPU
+    # budget and a hang watchdog. The soft limit lets each step set its own hard budget.
+    ulimit -S -t ${toString checkerCpuSeconds}
+    node spec/lifecycle/tlc/check.mjs --tier ${tier} --out "$out"
   ''

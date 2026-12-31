@@ -1,16 +1,6 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import {
-  closeSync,
-  cpSync,
-  mkdtempSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  readdirSync,
-  writeFileSync,
-} from "node:fs";
+import { cpSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,7 +13,8 @@ import {
   parseDotFile,
 } from "./graph.mjs";
 import { parseDot as parseStringOracle } from "./graph-string-oracle.mjs";
-import { engineSecondsFor, tierPlan } from "./tiers.mjs";
+import { createRunner } from "./runner.mjs";
+import { engineCpuSecondsFor, tierPlan } from "./tiers.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "..");
@@ -35,7 +26,6 @@ const out = resolve(option("--out", undefined) ?? mkdtempSync(join(tmpdir(), "li
 mkdirSync(out, { recursive: true });
 const plan = tierPlan(option("--tier", "regular"));
 const started = Date.now();
-const deadline = started + Number(option("--timeout", String(plan.deadlineSeconds))) * 1000;
 const report = {
   semantics: "AG EF_user strictClean",
   coverage: plan,
@@ -65,45 +55,10 @@ function inputHashes() {
 }
 report.sources = inputHashes();
 
-// A timeout kills the process group, including an Apalache compiler server or Java child.
+// Each step is bounded by its CPU budget and a hang watchdog, never by the builder's wall clock.
 // A successful exit without the checker's explicit completion marker is still a failure.
-async function run(command, args, label, timeout = 30000, extraEnv = {}) {
-  const remaining = deadline - Date.now();
-  if (remaining <= 0) throw new Error("Lifecycle checker exceeded its total deadline");
-  return await new Promise((resolveRun, reject) => {
-    const logPath = join(out, `${label}.log`);
-    // Quint exits immediately after stdout.write. A pipe can truncate its TLA+ output.
-    const fd = openSync(logPath, "w");
-    const child = spawn(command, args, {
-      cwd: out,
-      detached: true,
-      stdio: ["ignore", fd, fd],
-      env: { ...process.env, ...extraEnv },
-    });
-    closeSync(fd);
-    const timer = setTimeout(
-      () => {
-        try {
-          process.kill(-child.pid, "SIGKILL");
-        } catch {
-          /* Already exited. */
-        }
-        reject(new Error(`${label} timed out:\n${readFileSync(logPath, "utf8")}`));
-      },
-      Math.min(timeout, remaining),
-    );
-    child.on("error", (error) => {
-      clearTimeout(timer);
-      reject(error);
-    });
-    child.on("close", (status, signal) => {
-      clearTimeout(timer);
-      const output = readFileSync(logPath, "utf8");
-      if (signal) reject(new Error(`${label} ended with ${signal}`));
-      else resolveRun({ status, output });
-    });
-  });
-}
+report.steps = {};
+const run = createRunner({ out, steps: report.steps });
 
 function complete(result, label) {
   try {
@@ -268,15 +223,13 @@ async function checkPair(slice, reference, plant = "", mode = "graph", oracle = 
   if (mode === "graph") javaArgs.push("-view", "-dump", "dot,actionlabels", `${graphPath}-oracle`);
   javaArgs.push("finite.tla");
   // The engines are independent. Bound each child separately and compare only completed runs.
-  const engineTimeout = engineSecondsFor(plan.tier, slice, mode) * 1000;
+  const engineCpu = engineCpuSecondsFor(plan.tier, slice, mode);
   // Concurrent native compilers must not publish into the same mutable JIT cache.
   const cache = join(process.env.TLX_CACHE ?? join(out, "tlx-cache"), plant ? "plants" : "base");
   mkdirSync(cache, { recursive: true });
   const pair = await Promise.allSettled([
-    run("tlx", args, label, engineTimeout, { TLX_CACHE: cache }),
-    needsOracle
-      ? run("java", javaArgs, `${label}-oracle`, engineTimeout)
-      : Promise.resolve(undefined),
+    run("tlx", args, label, engineCpu, { TLX_CACHE: cache }),
+    needsOracle ? run("java", javaArgs, `${label}-oracle`, engineCpu) : Promise.resolve(undefined),
   ]);
   const failures = pair.filter((entry) => entry.status === "rejected");
   if (failures.length) throw new Error(failures.map((entry) => entry.reason.message).join("\n"));
@@ -332,7 +285,7 @@ try {
     "node",
     ["--experimental-transform-types", "--test", ...tests],
     "checker-tests",
-    60000,
+    plan.cpuSeconds.tests,
   );
   if (tested.status !== 0)
     throw new Error(`Checker tests failed:\n${tested.output}\nSee ${out}/checker-tests.log`);
@@ -340,6 +293,7 @@ try {
     "node",
     ["--experimental-transform-types", join(here, "product-conformance.mjs")],
     "product-conformance",
+    plan.cpuSeconds.product,
   );
   if (product.status !== 0) throw new Error("Product correspondence probes failed");
   report.productFacts = JSON.parse(
@@ -356,7 +310,7 @@ try {
     "quint",
     ["compile", join(source, "tlc/finite.qnt"), "--target", "tlaplus", "--verbosity", "0"],
     "compile",
-    120000,
+    plan.cpuSeconds.compile,
   );
   const start = compiled.output.indexOf("-------------------------------- MODULE finite");
   const end = [...compiled.output.matchAll(/^=+$/gm)].at(-1)?.index ?? -1;
@@ -456,14 +410,13 @@ try {
     record("main-expected-classes", { classes: [...mainClasses] });
   };
   // Two sequential pipelines overlap only small plants with base checks. Large plant
-  // graphs wait until both pipelines finish, preserving the total and per-engine budgets.
+  // graphs wait until both pipelines finish, so at most two engine pairs run at once.
   const phases = await Promise.allSettled([checkBase(), checkPlants(plan.overlapPlants)]);
   const failures = phases.filter((entry) => entry.status === "rejected");
   if (failures.length) throw new Error(failures.map((entry) => entry.reason.message).join("\n"));
   await checkPlants(plan.plants.filter((entry) => !plan.overlapPlants.includes(entry)));
   if (JSON.stringify(inputHashes()) !== JSON.stringify(report.sources))
     throw new Error("Lifecycle checker inputs changed while checking. Rerun a stable snapshot");
-  if (Date.now() > deadline) throw new Error("Lifecycle checker exceeded its total deadline");
   report.ok = true;
 } catch (error) {
   report.ok = false;
@@ -472,6 +425,8 @@ try {
   process.exitCode = 1;
 } finally {
   report.elapsedMilliseconds = Date.now() - started;
+  const own = process.cpuUsage();
+  report.checkerCpuMilliseconds = Math.round((own.user + own.system) / 1000);
   writeFileSync(join(out, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
   console.log(`Lifecycle evidence ${out}`);
 }

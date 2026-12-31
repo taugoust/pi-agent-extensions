@@ -30,19 +30,18 @@ export function tierPlan(tier) {
     maxConcurrentEnginePairs: overlapPlants.length ? 2 : 1,
     classes: issueCoverage.filter((item) => item.tiers.includes(tier)).map((item) => item.class),
     notice: tier === "regular",
-    engineSeconds: tier === "deep" ? 1200 : 30,
-    // Keep the terminal watch seed in regular after adding the cancel/exit response stage.
-    engineOverrides: tier === "regular" ? [{ slice: 12, mode: "watch", seconds: 60 }] : [],
-    // Deep has six independent paired-engine runs: graph/watch/RPC, main/reference.
-    deadlineSeconds: tier === "deep" ? 7470 : 420,
-    outerSeconds: tier === "deep" ? 7500 : 450,
+    // CPU-second budget for each process of a step, about four times the largest measured step.
+    // Deep engines get six cores for the old 1200-second cap. See the README for the measurements.
+    cpuSeconds: { tests: 240, product: 60, compile: 150, engine: tier === "deep" ? 7200 : 120 },
+    // The Java temporal pass over the complete 26,493-state slice-12 graph uses about 70 s.
+    engineCpuOverrides: tier === "regular" ? [{ slice: 12, mode: "watch", seconds: 300 }] : [],
   };
 }
 
-export function engineSecondsFor(tier, slice, mode) {
+export function engineCpuSecondsFor(tier, slice, mode) {
   const plan = tierPlan(tier);
   return (
-    plan.engineOverrides.find((entry) => entry.slice === slice && entry.mode === mode)?.seconds ??
-    plan.engineSeconds
+    plan.engineCpuOverrides.find((entry) => entry.slice === slice && entry.mode === mode)
+      ?.seconds ?? plan.cpuSeconds.engine
   );
 }
