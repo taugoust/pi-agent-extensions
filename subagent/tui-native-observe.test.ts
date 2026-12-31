@@ -3994,8 +3994,8 @@ test("notify_parent guidance survives active Goal and worker snapshots (#1143)",
         await parent.flush();
         assert.equal(parent.updates.length, 1);
         assert.equal(parent.updates[0].id, id);
-        assert.ok(parent.updates[0].message.startsWith(message));
-        assert.equal(parent.updates[0].message.length > message.length, backend === "pi-auto");
+        assert.equal(parent.updates[0].message, message);
+        assert.equal(parent.updates[0].owner_steps !== undefined, backend === "pi-auto");
         assert.equal(parent.updates[0].requires_guidance, true);
         assert.equal(parent.updates[0].wake_parent, true);
         assert.equal(parent.updates[0].guidance, undefined);
@@ -4054,9 +4054,10 @@ test("a Pi Auto coordinator's wait notice tells Main how to land its Goal", asyn
         await f.manager.observe(f.group, child);
         await parent.flush();
         assert.equal(parent.updates.length, 1);
-        assert.ok(parent.updates[0].message.startsWith(message));
+        // The steps are Pi's own field, so the worker's text stays as it wrote it.
+        assert.equal(parent.updates[0].message, message);
         assert.equal(
-          parent.updates[0].message.includes(assignedGoal.entryId),
+          parent.updates[0].owner_steps?.includes(assignedGoal.entryId) === true,
           backend === "pi-auto",
         );
       } finally {

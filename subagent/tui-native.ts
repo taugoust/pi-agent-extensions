@@ -687,15 +687,15 @@ const active = (child: Child) =>
   ["pending", "launching", "running", "waiting"].includes(child.state);
 /** Tells Main how to land a Pi Auto Goal whose coordinator handed its work over. The coordinator
  * runs in a VM and can't push, so landing is the owner's step, as in the daily flow. */
-const piAutoLandingNote = (goalId: string) =>
-  ` Pi Auto Goal ${goalId} can't push or open PRs from its VM. If its coordinator asks to ` +
-  "publish or open a PR, land it yourself now as its owner. Its checkout has no remote on " +
-  "purpose, because Publish pushes from this host. That needs no new user " +
-  "instruction, and the coordinator can't do it for you. Pause the Goal with goal_manage. " +
-  'Run subagent with mode:"draft" and the draft_id from the pause result, first with ' +
-  'action:"review", then "apply", then "publish". Register the PR that publish prints with ' +
-  'goal_manage action:"pr". Don\'t resume it. Pi follows the PR and completes the Goal once ' +
-  "it merged with green CI.";
+const piAutoLandingSteps = (goalId: string) =>
+  `Pi adds these steps, not the worker. Pi Auto Goal ${goalId} runs in a VM that can't push ` +
+  "or open PRs, and its checkout has no remote on purpose. If its coordinator asks to publish " +
+  "or open a PR, land it yourself now as its owner. That needs no new user instruction. " +
+  "1. Pause the Goal with goal_manage. " +
+  '2. Run subagent with mode:"draft" and the draft_id from the pause result, first with ' +
+  'action:"review", then "apply", then "publish". Publish pushes from this host. ' +
+  '3. Register the PR that publish prints with goal_manage action:"pr". ' +
+  "Don't resume it. Pi follows the PR and completes the Goal once it merged with green CI.";
 const safelyRetainedGroup = (group: Group) =>
   group.reaping !== true &&
   group.children.length > 0 &&
@@ -4842,12 +4842,11 @@ export class TuiNativeManager {
                 id: `${g.id}:${c.childId}:${event.sequence}`,
                 child_id: c.childId,
                 displayName: this.canonicalTitle(c),
-                message:
-                  String(data.message ?? "") +
-                  (c.spec.assignedGoal?.backend === "pi-auto" &&
-                  (data.requires_guidance === true || data.wake_parent === true)
-                    ? piAutoLandingNote(c.spec.assignedGoal.entryId)
-                    : ""),
+                message: String(data.message ?? ""),
+                ...(c.spec.assignedGoal?.backend === "pi-auto" &&
+                (data.requires_guidance === true || data.wake_parent === true)
+                  ? { owner_steps: piAutoLandingSteps(c.spec.assignedGoal.entryId) }
+                  : {}),
                 requires_guidance: data.requires_guidance === true,
                 ...(data.wake_parent === true ? { wake_parent: true } : {}),
                 through_sequence: event.sequence,
