@@ -85,6 +85,29 @@ export async function gitForgeRepository(cwd: string, branch: string): Promise<s
   }
 }
 
+/**
+ * Whether a branch publishes to its remote's default branch, as local refs record it.
+ * Publish pushes the Goal branch to its upstream (else origin) and refuses that default.
+ */
+async function publishesToRemoteDefault(cwd: string, branch: string): Promise<boolean> {
+  const config = async (key: string) => {
+    try {
+      return await gitValue(cwd, ["config", "--get", key]);
+    } catch {
+      return "";
+    }
+  };
+  const remote = (await config(`branch.${branch}.remote`)) || "origin";
+  const merge = (await config(`branch.${branch}.merge`)) || `refs/heads/${branch}`;
+  let head: string;
+  try {
+    head = await gitValue(cwd, ["symbolic-ref", "--quiet", `refs/remotes/${remote}/HEAD`]);
+  } catch {
+    return false;
+  }
+  return head === `refs/remotes/${remote}/${merge.replace(/^refs\/heads\//, "")}`;
+}
+
 export async function buildPiAutoRepositoryBindings(
   roots: string[],
   origins?: GoalOriginBinding[],
@@ -113,6 +136,14 @@ export async function buildPiAutoRepositoryBindings(
     const baseline_commit = await gitValue(repository, ["rev-parse", "HEAD"]);
     if (!assigned_branch || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(baseline_commit))
       throw new Error("Pi Auto Goal repository needs a named branch and commit baseline");
+    // Refuse at start what Publish would refuse after the whole VM run.
+    if (!origins && (await publishesToRemoteDefault(repository, assigned_branch)))
+      throw new Error(
+        `Pi Auto Goal can't start on ${name}'s ${assigned_branch}: it is the remote's ` +
+          "default branch, and Publish needs a separate source branch with its own upstream. " +
+          "Create one (git switch -c NAME && git config branch.NAME.remote origin && " +
+          "git config branch.NAME.merge refs/heads/NAME), then start the Goal again",
+      );
     const forge = await gitForgeRepository(repository, assigned_branch);
     const origin = origins?.[bindings.length];
     if (
