@@ -51,6 +51,13 @@ test(
   },
 );
 
+test("native and retained report output masks secret values without mutating raw reports", () => {
+  const secret = `ghp_${"a1".repeat(12)}`;
+  const [retained] = extractRetainedSubagentReports({ details: { results: [{ final: secret }] } });
+  for (const text of [retained.text, nativeResultReport(raw, { ...options, reportText: secret })])
+    assert.equal(text.includes(secret), false);
+  assert.equal(raw.assistant.content[0].text, options.reportText);
+});
 test("absent report and errors are prose, arbitrary diagnostic objects are not stringified", () => {
   assert.doesNotMatch(
     nativeResultReport(
