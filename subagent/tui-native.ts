@@ -4733,7 +4733,11 @@ export class TuiNativeManager {
                 id: `${g.id}:${c.childId}:${event.sequence}`,
                 child_id: c.childId,
                 displayName: this.canonicalTitle(c),
-                message: String(data.message ?? ""),
+                message:
+                  String(data.message ?? "") +
+                  (c.spec.assignedGoal?.backend === "pi-auto" && data.requires_guidance === true
+                    ? " For a landing request, apply and publish the Draft, then register the PR."
+                    : ""),
                 requires_guidance: data.requires_guidance === true,
                 ...(data.wake_parent === true ? { wake_parent: true } : {}),
                 through_sequence: event.sequence,
