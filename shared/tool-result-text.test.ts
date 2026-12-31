@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { redactCommandLine, registerKnownSecretValues } from "./redact-command.ts";
+import { parseForgeCredentials } from "./forge-token-values.ts";
 import {
   boundedToolResult,
   boundedToolResultText,
@@ -97,6 +98,16 @@ test("registered secrets are masked in output in raw and encoded forms", () => {
   for (const form of forms.flatMap((value) => [value, encodeURIComponent(value)]))
     assert.equal(redactCommandLine(`output ${form} ${form}`), "output *** ***");
   assert.equal(redactCommandLine("ordinary output"), "ordinary output");
+});
+test("forge configs include gh accounts and glab tokens without unrelated values", () => {
+  const yaml =
+    "github.com:\n  user: alice\n  users:\n    bob:\n      oauth_token: 'fixture-gh-123'\n" +
+    '  git_protocol: https\nhosts:\n  gitlab.example:\n    username: "carol"\n' +
+    "    token: fixture-glab-456 # comment\n  other:\n    token: fixture-glab-456";
+  assert.deepEqual(parseForgeCredentials(yaml), {
+    tokens: ["fixture-gh-123", "fixture-glab-456"],
+    users: ["alice", "bob", "carol"],
+  });
 });
 test("registered secrets are masked in unpadded base64url at every byte offset", () => {
   const token = "fixture/+credential=123";
