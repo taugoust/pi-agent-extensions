@@ -23,6 +23,7 @@ import {
   type GuidanceInput,
 } from "../shared/guidance-contract.ts";
 import { readBinding, rebindGuidance } from "./guidance-binding.ts";
+import { registerKnownSecretValues } from "../shared/redact-command.ts";
 
 const input: GuidanceInput = {
   kind: "guidance",
@@ -83,6 +84,26 @@ async function fixture(t: any, owner = "root", upstream?: any, jobs?: ParentJobH
   });
   return { broker, root, notices };
 }
+
+test("guidance journals and delivered answers mask known secret text", async (t) => {
+  const { broker, root, notices } = await fixture(t);
+  const secret = "guidance/+credential=123";
+  registerKnownSecretValues([secret]);
+  const pending = requestGuidance(broker.bind(identity("root")), "worker-runtime", {
+    kind: "guidance",
+    prompt: secret,
+    context: encodeURIComponent(secret),
+  });
+  const record = await notices.next();
+  assert.deepEqual(record.input, { kind: "guidance", prompt: "***", context: "***" });
+  await broker.reply(guidanceTarget(record), "masked-answer", {
+    kind: "guidance",
+    guidance: secret,
+  });
+  assert.deepEqual(await pending, { kind: "guidance", guidance: "***" });
+  const journal = join(root, (await readdir(root))[0], "guidance.json");
+  assert.equal((await readFile(journal, "utf8")).includes(secret), false);
+});
 
 test("parent job replies stop at the output reply cap", async (t) => {
   let content = "";

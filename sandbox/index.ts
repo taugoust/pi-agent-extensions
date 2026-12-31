@@ -8,6 +8,9 @@
  */
 
 import { sandboxSetting } from "./settings.js";
+import { registerForgeTokenRedactions } from "../shared/forge-token-values.ts";
+import { redactToolResult } from "../shared/redact-tool-result.ts";
+import { maskKnownSecrets } from "../shared/redact-command.ts";
 import {
   initialState as initialWatchGrantState,
   step as stepWatchGrant,
@@ -1885,7 +1888,7 @@ function objectField(value: unknown): JsonObject | undefined {
 }
 
 function redactSensitiveText(value: string) {
-  return value
+  return maskKnownSecrets(value)
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+\/-]+=*/gi, "$1 [REDACTED]")
     .replace(
       /([?&](?:access_token|api[_-]?key|key|token|secret|signature|sig|password)=)[^&#\s]*/gi,
@@ -5001,6 +5004,7 @@ function grantGuidance(kind: string, target: string, reason: string, state: Supe
 
 function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
   return {
+    maskKnownSecrets,
     setExecutionTarget(target) {
       state.executionTarget = { ...target };
     },
@@ -5165,6 +5169,7 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
 }
 
 export default function sandbox(pi: ExtensionAPI) {
+  registerForgeTokenRedactions();
   const exposeSubagentTimeout = modelMayOverrideSubagentTimeout();
   const startup = classifyAgentSHStartup(process.env);
   const state: SupervisorState = {
@@ -6035,7 +6040,6 @@ export default function sandbox(pi: ExtensionAPI) {
   pi.on("tool_result", async (event, ctx) => {
     let content = event.content;
     let isError = event.isError;
-    let changed = false;
     if (unattendedDenialState) {
       await pollUnattendedAudit(ctx);
       const localReason = event.isError
@@ -6059,13 +6063,11 @@ export default function sandbox(pi: ExtensionAPI) {
         });
         content = [...content, { type: "text", text: messages.join("\n") }];
         isError = true;
-        changed = true;
       }
       if (result.effects.some((effect) => effect.type === "escalation")) {
         const escalation = escalationMessage(unattendedDenialState!);
         content = [...content, { type: "text", text: escalation }];
         isError = true;
-        changed = true;
         stopUnattendedWorker(
           ctx,
           escalation,
@@ -6080,7 +6082,7 @@ export default function sandbox(pi: ExtensionAPI) {
       const details = event.details as { backend?: string; failed?: boolean } | undefined;
       if (details?.backend === "agentsh" && details.failed === true) isError = true;
     }
-    return changed || isError !== event.isError ? { content, isError } : undefined;
+    return { ...redactToolResult({ ...event, content }), isError };
   });
 
   pi.on("tool_execution_end", async (event, ctx) => {

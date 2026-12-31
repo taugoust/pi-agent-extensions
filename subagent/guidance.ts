@@ -1,4 +1,5 @@
 import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
+import { maskKnownSecrets, maskKnownSecretStrings } from "../shared/redact-command.ts";
 import { step, type Event } from "./guidance-machine.ts";
 import { createServer, createConnection, type Server, type Socket } from "node:net";
 import { chmodSync, existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -643,7 +644,10 @@ export class GuidanceBroker {
       workerRuntimeEpoch: frame.workerRuntimeEpoch,
       revision: 1,
       createdAt: new Date().toISOString(),
-      input: structuredClone(frame.input),
+      input:
+        frame.input.kind === "guidance"
+          ? maskKnownSecretStrings(frame.input)
+          : structuredClone(frame.input),
       status: "pending",
     };
     const created = step(undefined, { type: "request", record });
@@ -748,7 +752,10 @@ export class GuidanceBroker {
       target,
       replyId,
       fingerprint: digest,
-      answer,
+      answer:
+        answer.kind === "guidance"
+          ? { ...answer, guidance: maskKnownSecrets(answer.guidance) }
+          : answer,
       answeredBy:
         answer.kind === "human"
           ? { kind: "user" }
@@ -779,7 +786,10 @@ export class GuidanceBroker {
     const waiter = this.waiters.get(record.requestId)!;
     this.waiters.delete(record.requestId);
     await this.observeHistory(record);
-    waiter.socket.end(JSON.stringify({ answer, answeredBy: record.receipt!.answeredBy }) + "\n");
+    waiter.socket.end(
+      JSON.stringify({ answer: record.receipt!.answer, answeredBy: record.receipt!.answeredBy }) +
+        "\n",
+    );
     waiter.abort.abort();
     return structuredClone(record);
   }

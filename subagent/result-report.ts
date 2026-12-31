@@ -1,3 +1,5 @@
+import { maskKnownSecrets } from "../shared/redact-command.ts";
+
 /** Human-facing view of a private native report. Never serialize its session/assistant envelope. */
 export function nativeResultReport(
   report: any,
@@ -20,7 +22,7 @@ export function nativeResultReport(
 ): string {
   const scalar = (value: unknown): string =>
     typeof value === "string" || typeof value === "number" || typeof value === "boolean"
-      ? String(value)
+      ? maskKnownSecrets(String(value))
           .replace(/[\x00-\x1f\x7f]/g, " ")
           .slice(0, 500)
       : "unavailable";
@@ -54,5 +56,5 @@ export function nativeResultReport(
       ].join("\n"),
     );
   }
-  return lines.join("\n\n");
+  return maskKnownSecrets(lines.join("\n\n"));
 }

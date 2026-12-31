@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { mkdtemp, readFile, readdir, rm, mkdir, writeFile } from "node:fs/promises";
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { installLocalJobController } from "../shared/background-job.ts";
+import { registerKnownSecretValues } from "../shared/redact-command.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import workerExtension, {
@@ -376,7 +377,9 @@ test(
         };
         await tools.get("task_outcome").execute("outcome", outcome);
         if (scenario === "guidance") {
-          const modelSizedMessage = "Need decision " + "x".repeat(4700);
+          const secret = "notification/+credential=123";
+          registerKnownSecretValues([secret]);
+          const modelSizedMessage = "Need decision " + "x".repeat(4700) + secret;
           const receipt = await tools
             .get("notify_parent")
             .execute("notify", { message: modelSizedMessage, requires_guidance: true });
@@ -395,6 +398,7 @@ test(
           );
           assert.ok(notificationFile);
           const notification = JSON.parse(await readFile(store.path(notificationFile), "utf8"));
+          assert.equal(JSON.stringify(notification).includes(secret), false);
           assert.equal(
             receipt.details.notification_id,
             `${manifest.groupId}:${manifest.childId}:${store.readState().sequence}`,

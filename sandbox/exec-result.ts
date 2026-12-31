@@ -1,3 +1,5 @@
+import { maskKnownSecrets } from "../shared/redact-command.ts";
+
 type JsonObject = Record<string, unknown>;
 
 export type ExecError = {
@@ -66,7 +68,7 @@ function objectField(value: unknown): JsonObject | undefined {
 }
 
 function redactSensitiveText(value: string) {
-  return value
+  return maskKnownSecrets(value)
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+\/-]+=*/gi, "$1 [REDACTED]")
     .replace(
       /([?&](?:access_token|api[_-]?key|key|token|secret|signature|sig|password)=)[^&#\s]*/gi,

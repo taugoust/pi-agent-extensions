@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { nativeResultReport } from "./result-report.ts";
+import { registerKnownSecretValues } from "../shared/redact-command.ts";
 import { extractToolPresentation } from "../shared/tool-presentation.ts";
 
 const resultArtifactModule = process.env.PAE_RESULT_ARTIFACT_MODULE ?? "./result-artifact.ts";
@@ -51,6 +52,14 @@ test(
   },
 );
 
+test("native and retained report output masks secret values without mutating raw reports", () => {
+  const secret = `ghp_${"a1".repeat(12)}`;
+  registerKnownSecretValues([secret]);
+  const [retained] = extractRetainedSubagentReports({ details: { results: [{ final: secret }] } });
+  for (const text of [retained.text, nativeResultReport(raw, { ...options, reportText: secret })])
+    assert.equal(text.includes(secret), false);
+  assert.equal(raw.assistant.content[0].text, options.reportText);
+});
 test("absent report and errors are prose, arbitrary diagnostic objects are not stringified", () => {
   assert.doesNotMatch(
     nativeResultReport(
