@@ -987,6 +987,8 @@ export class TuiNativeManager {
   onInventoryChange?: () => void;
   private answering = new WeakSet<Child>();
   private transcriptReady = new WeakSet<Child>();
+  /** Children whose unreadable transcript was already reported, so it is reported once. */
+  private unreadableTranscripts = new WeakSet<Child>();
   readonly tmux = new TuiWorkerTmux();
   private piAutoBackend?: PiAutoGoalBackend<Child, Group>;
   /** Pi Auto Goal status, cleanup and recovery checks. */
@@ -4179,11 +4181,29 @@ export class TuiNativeManager {
       try {
         validateRetainedConversationFile(join(c.directory, "session.jsonl"));
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT") continue;
+        // Validator refusals carry no errno code. ELOOP is a symlink refused by O_NOFOLLOW.
+        // Any other errno is an unexpected filesystem failure and still propagates.
+        if (code !== undefined && code !== "ELOOP") throw error;
+        this.reportUnreadableTranscript(g, c, error);
         continue;
       }
       this.transcriptReady.add(c);
       this.onInventoryChange?.();
+    }
+  }
+  /** The child stays not ready. A refused transcript must not reject the whole group refresh. */
+  private reportUnreadableTranscript(g: Group, c: Child, error: unknown): void {
+    if (this.unreadableTranscripts.has(c)) return;
+    this.unreadableTranscripts.add(c);
+    const cause = error instanceof Error ? error.message : String(error);
+    try {
+      this.reportTerminalFailure?.(
+        `Transcript for ${g.id}/${c.childId} is not readable. ${cause} The child stays not ready.`,
+      );
+    } catch {
+      /* The child stays not ready either way. */
     }
   }
   private recordObservationError(c: Child, error?: string): void {
