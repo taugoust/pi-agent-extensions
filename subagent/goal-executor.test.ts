@@ -1945,6 +1945,7 @@ test("a booting Goal worker leaves other Goals' operations free, and pause stops
   const worker = (id: string) => ({
     id,
     ready: Promise.withResolvers<void>(),
+    isReady: false,
     status: null as null | "active" | "paused",
     calls: [] as string[],
   });
@@ -1997,8 +1998,20 @@ test("a booting Goal worker leaves other Goals' operations free, and pause stops
       const { taskId, childId, jobId, attempt } = handle(w).identity;
       return { taskId, childId, jobId, attempt, backend: "native" };
     },
-    awaitReady: (goal) => workers.get(goal.id)!.ready.promise,
+    async awaitReady(goal) {
+      const w = workers.get(goal.id)!;
+      await w.ready.promise;
+      w.isReady = true;
+    },
     attach: async (goal) => handle(workers.get(goal.id)!),
+    async recover(goal) {
+      assert.equal(
+        workers.get(goal.id)!.isReady,
+        true,
+        "recovered a worker that is still starting",
+      );
+      return null;
+    },
     async verifyStopped() {},
   });
   /** Settles within a second, so it isn't queued behind the booting worker. */
@@ -2023,6 +2036,11 @@ test("a booting Goal worker leaves other Goals' operations free, and pause stops
   assert.equal((await prompt(executor.pause(other)))?.status, "paused");
   // Pausing a booting Goal answers right away. Its worker can't be stopped until it's ready.
   await assert.rejects(prompt(executor.pause(paused)), (error) => error !== waited);
+  // So does the registry's stop check on a retry, without reaching for the worker.
+  await assert.rejects(
+    prompt(executor.verifyStopped(paused)),
+    (error) => error !== waited && !(error instanceof assert.AssertionError),
+  );
   workers.get("vm")!.ready.resolve();
   workers.get("paused")!.ready.resolve();
   await bound();
