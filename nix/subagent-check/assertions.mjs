@@ -340,6 +340,15 @@ assert.equal(
 );
 assert.equal(
   backend.selectSubagentBackend(
+    fullBridge,
+    fullStartup,
+    { task: "worktree", worktree: true },
+    childLauncherEnv,
+  ).kind,
+  "native",
+);
+assert.equal(
+  backend.selectSubagentBackend(
     { ...fullBridge, prepareNativeChild: undefined },
     fullStartup,
     {},
