@@ -130,6 +130,92 @@ try {
   assert.equal(await readFile(join(harnessCwd, "unrelated-work"), "utf8"), "keep harness checkout");
   assert.equal(process.cwd(), harnessCwd);
   console.log("PASS confirmed adopted cleanup drops records without pane or process actions");
+
+  // A full child's jobs live in its live parent's session. Its cleanup never cancels an
+  // adopted pane or process, and drops their records only after confirmation.
+  const childId = `subagent-child-${"c".repeat(24)}`;
+  const parent = { ...common, sessionId: "parent-session", childId };
+  const childPane = `job-${"c".repeat(24)}`,
+    childObserved = `job-${"d".repeat(24)}`,
+    childDone = `job-${"e".repeat(24)}`,
+    otherChild = `job-${"f".repeat(24)}`;
+  const paneMetadata = {
+    paneId: "%2",
+    sessionId: "$1",
+    windowId: "@1",
+    socket: join(root, "tmux.sock"),
+    serverPid: process.pid,
+    panePid: process.pid,
+    serverToken: "server-token",
+    created: new Date().toISOString(),
+  };
+  await store.create({ ...parent, id: childPane, pane: paneMetadata }, "fixture", "");
+  await store.create(
+    {
+      ...parent,
+      id: childObserved,
+      observed: {
+        pid: process.pid,
+        startToken: "observed-token",
+        logPath: join(root, "observed.log"),
+        logDevice: 1,
+        logInode: 2,
+      },
+    },
+    "fixture",
+    "",
+  );
+  for (const [id, owner] of [
+    [childDone, childId],
+    [otherChild, `subagent-child-${"9".repeat(24)}`],
+  ]) {
+    await store.create({ ...parent, id, childId: owner }, ":", "");
+    await store.publishResult(id, {
+      schemaVersion: 1,
+      status: "completed",
+      exitCode: 0,
+      finishedAt: new Date().toISOString(),
+    });
+  }
+  const cancelled: string[] = [];
+  const cancel = manager.cancel.bind(manager);
+  manager.cancel = async (id: string) => {
+    cancelled.push(id);
+    return await cancel(id);
+  };
+  const exists = async (id: string) => await store.exists(store.jobDir(id));
+  // Death and reap refuse adopted records, as for a local worker's own jobs.
+  await assert.rejects(manager.cleanupChildJobs("parent-session", childId));
+  assert.equal(await exists(childDone), true);
+  // A finished worker leaves its adopted records and reaps the rest.
+  await manager.cleanupChildJobs("parent-session", childId, { keepAdopted: true });
+  assert.deepEqual(
+    await Promise.all([childPane, childObserved, childDone, otherChild].map(exists)),
+    [true, true, false, true],
+  );
+  await assert.rejects(
+    manager.cleanupChildJobs("parent-session", childId, { confirm: async () => false }),
+  );
+  assert.equal(await exists(childPane), true);
+  requested = undefined;
+  await manager.cleanupChildJobs("parent-session", childId, {
+    confirm: async (records) => {
+      requested = records;
+      return true;
+    },
+  });
+  assert.deepEqual(requested, [
+    { id: childPane, kind: "pane" },
+    { id: childObserved, kind: "observed" },
+  ]);
+  assert.deepEqual(await Promise.all([childPane, childObserved, otherChild].map(exists)), [
+    false,
+    false,
+    true,
+  ]);
+  assert.deepEqual(cancelled, []);
+  assert.equal(backendCalls, 0);
+  console.log("PASS child job cleanup never stops adopted panes or processes");
 } finally {
   process.chdir(originalCwd);
   await rm(root, { recursive: true, force: true });

@@ -2462,6 +2462,83 @@ export class BackgroundJobManager {
     });
   }
 
+  /**
+   * Cancel and reap one child's brokered jobs in its parent's session. The caller must first
+   * prove the child gone. Adopted panes and processes are never stopped. Their records stay
+   * with keepAdopted, go only after a human confirms with confirm, and otherwise refuse cleanup.
+   */
+  async cleanupChildJobs(
+    sessionId: string,
+    childId: string,
+    options: {
+      keepAdopted?: boolean;
+      confirm?: (records: Array<{ id: string; kind: "pane" | "observed" }>) => Promise<boolean>;
+    } = {},
+  ): Promise<void> {
+    const inventory = async () =>
+      (await this.sessionInventory(sessionId)).filter(
+        (record) => record.metadata.childId === childId,
+      );
+    await this.store.withSessionLock(sessionId, async () => {
+      if (options.confirm) {
+        const records = await inventory();
+        const decision = requireCleanup(
+          cleanupStep(cleanupInitial("session", sessionId), {
+            type: "inventory",
+            mode: "discard",
+            records,
+            childId,
+          }),
+        );
+        if (decision.ids.length) {
+          const adopted = records.filter((record) => decision.ids.includes(record.metadata.id));
+          const confirmed = requireCleanup(
+            cleanupStep(decision.state, {
+              type: "confirmed-discard",
+              confirmed: await options.confirm(
+                adopted.map((record) => ({
+                  id: record.metadata.id,
+                  kind: record.metadata.pane ? ("pane" as const) : ("observed" as const),
+                })),
+              ),
+            }),
+          );
+          for (const record of adopted)
+            await this.store.withJobLock(record.metadata.id, async () => {
+              const current = await this.sessionRecord(record.metadata.id, sessionId);
+              const discard = requireCleanup(
+                cleanupStep(confirmed.state, { type: "discard-record", record: current }),
+              );
+              if (discard.effect === "skip") return;
+              if (discard.effect === "end-lease-discard-record")
+                await this.endReadLease(current!.metadata.id);
+              await this.removeRecord(current!);
+            });
+        }
+      }
+      const decision = requireCleanup(
+        cleanupStep(cleanupInitial("session", sessionId), {
+          type: "inventory",
+          mode: "child",
+          records: await inventory(),
+          childId,
+          keepAdopted: options.keepAdopted,
+        }),
+      );
+      for (const id of decision.ids) {
+        const effect = await this.store.withJobLock(id, async () => {
+          const current = await this.sessionRecord(id, sessionId);
+          const step = requireCleanup(
+            cleanupStep(decision.state, { type: "child-record", record: current }),
+          );
+          if (step.effect === "cancel-reap") await this.cancel(id);
+          return step.effect;
+        });
+        if (effect !== "skip") await this.reap(id, sessionId);
+      }
+    });
+  }
+
   private async cancelDeadSessionLocked(sessionId: string): Promise<void> {
     const records = await this.sessionInventory(sessionId);
     // Check the whole inventory before stopping anything. Adoption never grants host cleanup.

@@ -1371,22 +1371,19 @@ export class TuiWorkerTmux {
     return new BackgroundJobManager(store, backend);
   }
 
+  /**
+   * A full child's jobs are brokered into its parent's session. Adopted panes and processes are
+   * never stopped. A finished worker leaves their records. Death and reap refuse them until a
+   * human confirms removing just the records, as for a local worker's own jobs.
+   */
   async cleanupBrokeredJobs(
     manifest: Pick<TuiWorkerManifest, "ownerSessionId" | "childId" | "launchMode">,
+    options: Parameters<BackgroundJobManager["cleanupChildJobs"]>[2] = {},
   ) {
     if (manifest.launchMode !== "agentsh-child") return;
-    const service = await this.jobManager();
-    await service.store.withSessionLock(manifest.ownerSessionId, async () => {
-      const records = await service.listReadOnlyOwners(
-        [{ sessionId: manifest.ownerSessionId, childId: manifest.childId }],
-        undefined,
-        true,
-      );
-      for (const record of records) {
-        if (!record.result) await service.cancel(record.metadata.id);
-        await service.reap(record.metadata.id, manifest.ownerSessionId);
-      }
-    });
+    await (
+      await this.jobManager()
+    ).cleanupChildJobs(manifest.ownerSessionId, manifest.childId, options);
   }
   /** Called only after inspection proves this worker dead. Its retained output is not reaped. */
   async cancelDeadJobs(
@@ -1410,11 +1407,12 @@ export class TuiWorkerTmux {
   }
 
   private async cancelDeadJobsWithAdoptedCleanup(
-    manifest: Pick<TuiWorkerManifest, "sessionFile">,
+    manifest: Pick<TuiWorkerManifest, "sessionFile" | "ownerSessionId" | "childId" | "launchMode">,
     confirm: NonNullable<
       Parameters<BackgroundJobManager["cancelDeadSessionWithAdoptedCleanup"]>[1]
     >,
   ): Promise<void> {
+    await this.cleanupBrokeredJobs(manifest, { confirm });
     await runningWorkerJobs(manifest.sessionFile, true);
     const sessionId = await workerJobSessionId(manifest.sessionFile, true, true);
     if (!sessionId) return;

@@ -7336,7 +7336,7 @@ export class TuiNativeManager {
           c.forceStopProof = stopProof;
         }
       } else await stopWorkerScope(m);
-      await this.tmux.cleanupBrokeredJobs(m);
+      await this.tmux.cleanupBrokeredJobs(m, { keepAdopted: true });
       publishLifecycleControl(c, g, { type: "publishExit", exited: true });
       this.save(g);
       return;
@@ -7742,7 +7742,7 @@ export class TuiNativeManager {
       });
       if (processDecision === "exitWorker") await this.exitIdleWorker(m);
       else await stopWorkerScope(m);
-      await this.tmux.cleanupBrokeredJobs(m);
+      await this.tmux.cleanupBrokeredJobs(m, { keepAdopted: true });
       publishLifecycleControl(c, g, { type: "publishExit", exited: true });
     } catch (error) {
       this.recordObservationError(c, String(error).slice(0, 300));
