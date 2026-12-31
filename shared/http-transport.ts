@@ -74,12 +74,13 @@ export async function bufferedHttpRequest(options: {
     // A pooled keep-alive socket the server has already closed fails the write with EPIPE.
     // The server never read that request, so it is sent once more on a fresh connection.
     let retried = false;
-    const send = () => {
+    const send = (fresh = false) => {
+      const sendOptions = fresh ? { ...requestOptions, agent: false } : requestOptions;
       try {
         req =
           options.request instanceof URL
-            ? http.request(options.request, requestOptions)
-            : http.request(requestOptions);
+            ? http.request(options.request, sendOptions)
+            : http.request(sendOptions);
       } catch (error) {
         fail("request", "HTTP request creation failed", error);
         return;
@@ -125,7 +126,7 @@ export async function bufferedHttpRequest(options: {
           (error as NodeJS.ErrnoException).code === "EPIPE"
         ) {
           retried = true;
-          send();
+          send(true);
           return;
         }
         fail("request", "HTTP request failed", error);
