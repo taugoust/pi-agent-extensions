@@ -86,7 +86,14 @@ function fixture() {
   };
 }
 test("attached full mode steers Goal and PR requests from update_progress to saved Goals", (t) => {
-  // jiti exposes the first installed executor to importers, so install one and vary its answer.
+  // Install one executor and vary its answer. Workers keep update_progress create.
+  for (const key of ["PI_TUI_WORKER_MANIFEST", "PI_SUBAGENT_ID"]) {
+    const previous = process.env[key];
+    delete process.env[key];
+    t.after(() => {
+      if (previous !== undefined) process.env[key] = previous;
+    });
+  }
   let full = false;
   t.after(
     execution.installDelegatedGoalExecutor({
@@ -119,6 +126,13 @@ test("attached full mode steers Goal and PR requests from update_progress to sav
         : { goal_manage: ["existing"], update_progress: ["existing"] },
       `attached=${attached} piAutoCoordinator=${setting}`,
     );
+    const toolCall = f.handlers.get("tool_call");
+    assert.deepEqual(
+      toolCall({ toolName: "update_progress", input: { action: "create", steps: [] } }),
+      steered ? { block: true, reason: modelControl.PI_AUTO_CURRENT_GOAL_BLOCK } : undefined,
+    );
+    assert.equal(toolCall({ toolName: "update_progress", input: { action: "update" } }), undefined);
+    assert.equal(toolCall({ toolName: "goal_manage", input: { action: "create" } }), undefined);
   }
 });
 

@@ -270,6 +270,9 @@ export const PI_AUTO_SAVED_GOAL_GUIDELINE =
   "When the user asks to start a Goal, or for work that ends in a PR, create a saved Goal with " +
   "goal_manage scope saved, then start it. It runs as a Pi Auto Goal with its own workers. " +
   "Don't do that work yourself in this checkout.";
+export const PI_AUTO_CURRENT_GOAL_BLOCK =
+  "Goals here are saved Pi Auto Goals. Create it with goal_manage scope saved, action create, " +
+  "then start it. update_progress create is off while the Pi Auto default is on.";
 export const PI_AUTO_PROGRESS_GUIDELINE =
   "Don't use update_progress create for a Goal or a PR request. Save it with goal_manage " +
   "scope saved instead.";
@@ -287,6 +290,20 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
     const guidelines = event.systemPromptOptions.toolGuidelines;
     guidelines.update_progress?.push(PI_AUTO_PROGRESS_GUIDELINE);
     guidelines.goal_manage?.push(PI_AUTO_SAVED_GOAL_GUIDELINE);
+  });
+  // Guidelines alone lost to update_progress create in half of the live runs. In Main,
+  // a new Goal under the Pi Auto default is a saved Goal; workers keep their own tasks.
+  pi.on("tool_call", (event) => {
+    if (
+      event.toolName !== "update_progress" ||
+      (event.input as { action?: unknown } | undefined)?.action !== "create" ||
+      process.env.PI_TUI_WORKER_MANIFEST ||
+      process.env.PI_SUBAGENT_ID ||
+      !currentDelegatedGoalExecutor()?.hasLocalAuthenticatedFullBridge?.() ||
+      !piAutoCoordinatorEnabled(runtime.settings.experimental)
+    )
+      return;
+    return { block: true, reason: PI_AUTO_CURRENT_GOAL_BLOCK };
   });
   /** Reject fields that don't belong to a current-goal action. */
   function checkCurrentFields(params: Params) {
