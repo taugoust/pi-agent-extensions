@@ -585,8 +585,10 @@ test("dead worker cleanup keeps running adopted jobs for explicit cleanup", asyn
 test("dead worker cleanup drops a finished adopted record without owner actions", async () => {
   const f = await deadJobFixture(true);
   try {
-    const { writeFile } = await import("node:fs/promises");
+    const { stat, writeFile } = await import("node:fs/promises");
     const metadata = await f.jobs.readMetadata(f.id);
+    const log = f.jobs.path(f.id, "output.log");
+    const logStat = await stat(log);
     // The observed process is gone, so the adopted job has ended and watches nothing.
     await writeFile(
       f.jobs.path(f.id, "metadata.json"),
@@ -595,9 +597,9 @@ test("dead worker cleanup drops a finished adopted record without owner actions"
         observed: {
           pid: 2147483000,
           startToken: "2147483000:1",
-          logPath: f.jobs.path(f.id, "output.log"),
-          logDevice: 1,
-          logInode: 1,
+          logPath: log,
+          logDevice: logStat.dev,
+          logInode: logStat.ino,
         },
       }),
     );
