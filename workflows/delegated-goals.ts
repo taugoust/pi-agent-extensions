@@ -1132,9 +1132,12 @@ export class DelegatedGoalRegistry {
       throw new Error("Repository scope is pinned to the retained child attempt");
     if (entry.child?.backend === "pi-auto" && !this.executor.prepareResume)
       throw new Error("Trusted Pi Auto continuation preparation is unavailable");
-    const preparation = await this.executor.prepareResume?.(copy(entry));
-    const child = await effect(() => this.executor.resume(copy(entry), preparation, launchCwd));
-    this.acceptLaunch(entry, child, "goals.resume");
+    const resume = async () => {
+      const preparation = await this.executor.prepareResume?.(copy(entry));
+      const child = await effect(() => this.executor.resume(copy(entry), preparation, launchCwd));
+      this.acceptLaunch(entry, child, "goals.resume");
+    };
+    await (this.executor.holdResume?.(copy(entry), resume) ?? resume());
   }
 
   private acceptLaunch(

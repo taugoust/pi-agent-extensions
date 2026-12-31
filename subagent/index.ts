@@ -274,7 +274,7 @@ type BackgroundSubagentDetails = {
 };
 
 import { currentAgentSH, type AgentSHPiAPI } from "../sandbox/api.ts";
-import { withGoalPublication } from "./goal-publication.ts";
+import { withGoalPublication, withGoalResume } from "./goal-publication.ts";
 import { installDelegatedGoalExecutor } from "../workflows/goal-execution.ts";
 import { workflowService } from "../workflows/service-contract.ts";
 import { installLocalSubagents } from "../shared/local-subagents.ts";
@@ -2737,6 +2737,7 @@ export default function (pi: ExtensionAPI) {
               entry.originBindings,
             );
           },
+          holdResume: (entry, resume) => withGoalResume(sessionId, entry.id, resume),
           async preparePiAutoResume(entry) {
             if (entry.child?.backend !== "pi-auto") return {};
             assertCurrentParent();

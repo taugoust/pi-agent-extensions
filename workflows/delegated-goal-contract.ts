@@ -253,6 +253,8 @@ export interface DelegatedGoalExecutor {
     preparation?: DelegatedGoalResumePreparation,
     cwd?: string,
   ): Promise<DelegatedGoalChild>;
+  /** Runs one whole Resume, from preparation until its launch is committed or fails. */
+  holdResume?<T>(entry: Readonly<DelegatedGoalEntry>, resume: () => Promise<T>): Promise<T>;
   activate?(entry: Readonly<DelegatedGoalEntry>, how: "start" | "resume" | "restore"): void;
   pause(entry: Readonly<DelegatedGoalEntry>): Promise<void | DelegatedGoalObservation>;
   updateLimits?(entry: Readonly<DelegatedGoalEntry>): Promise<void>;

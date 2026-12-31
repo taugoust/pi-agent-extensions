@@ -266,6 +266,12 @@ export async function createWorkflowGoals(
       },
       resume: (entry, preparation, cwd) =>
         childExecutor().resume(withResolvedLimits(entry), preparation, cwd),
+      holdResume: (entry, resume) => {
+        const executor = childExecutor();
+        return executor.holdResume
+          ? executor.holdResume(withResolvedLimits(entry), resume)
+          : resume();
+      },
       activate: (entry, action) => childExecutor().activate!(withResolvedLimits(entry), action),
       pause: (entry) => childExecutor().pause(entry),
       registerReview: async (entry, title, target, role) => {

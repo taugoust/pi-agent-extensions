@@ -3264,7 +3264,7 @@ test("native refresh coalesces callers behind one slow scan", async () => {
     owner: "parent",
     background: true,
     cancelled: true,
-    children: [{ state: "running", spec: { cwd: root } }],
+    children: [{ state: "running", directory: root, spec: { cwd: root } }],
   });
   manager.save = () => {};
   manager.observe = async () => {
