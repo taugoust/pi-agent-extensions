@@ -302,6 +302,7 @@ runtimeTests=(
   shared/worktree-registry.test.mjs
   subagent/tui-descendants.test.ts
   subagent/tui-worker-tmux-full-window.test.ts
+  subagent/tui-names.test.ts
   subagent/operator-mode.test.ts
   subagent/task-inventory.test.ts
   subagent/readonly-inventory.test.ts

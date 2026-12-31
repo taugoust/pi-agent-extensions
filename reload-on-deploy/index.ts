@@ -71,6 +71,10 @@ export default function reloadOnDeploy(pi: ExtensionAPI) {
     timer.unref?.();
   });
 
+  // A Pi that is woken all the time is rarely idle when the timer fires. It is idle once a run
+  // has settled, so check then as well.
+  pi.on("agent_settled", async () => poll());
+
   pi.on("session_shutdown", async () => {
     if (timer) clearInterval(timer);
     timer = null;
