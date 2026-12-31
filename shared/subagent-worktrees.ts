@@ -1154,20 +1154,22 @@ async function provisionUnlocked(
         continue;
       }
     }
-    const choice = typeof option === "object" ? option : {};
+    let choice = typeof option === "object" ? option : {};
     if (!within(repo, sourceCwd)) throw new Error("Source cwd is outside its Git checkout");
     const status = await worktreeGit(
       ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"],
       repo,
       signal,
     );
+    const head = await resolveCommit(gitClient(), repo, "HEAD", signal);
+    const base = await resolveCommit(gitClient(), repo, choice.base ?? "HEAD", signal);
+    // Working changes can only join a HEAD-based tree, so another base leaves nothing to choose.
+    if (status && !choice.changes && head !== base) choice = { ...choice, changes: "exclude" };
     if (status && !choice.changes)
       throw new Error(
         `Repository ${repo} has uncommitted changes. Set worktree.changes to "include" or ` +
           `"exclude".`,
       );
-    const head = await resolveCommit(gitClient(), repo, "HEAD", signal);
-    const base = await resolveCommit(gitClient(), repo, choice.base ?? "HEAD", signal);
     if (status && choice.changes === "include" && head !== base)
       throw new Error(
         "Including working changes requires HEAD as the base. Choose exclude for another commit",
