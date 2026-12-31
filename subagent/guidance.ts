@@ -41,6 +41,8 @@ const scopeKeys = [
 const nonce = () => randomBytes(16).toString("hex");
 // Unix socket path capacities include a trailing NUL.
 const SOCKET_DIRECTORY_PREFIX = "pi-guidance-";
+/** Parent job request IDs each worker binding remembers to refuse replays. */
+const PARENT_JOB_REPLAY_WINDOW = 1024;
 const socketPathFor = (base: string) =>
   join(base, `${SOCKET_DIRECTORY_PREFIX}XXXXXX`, "owner.sock");
 /** Directories that may hold the socket, in order of preference. */
@@ -579,6 +581,12 @@ export class GuidanceBroker {
       if (!this.parentJob) throw new Error("Parent jobs are unavailable");
       if (binding.jobs.has(frame.requestId)) throw new Error("Parent job replay forbidden");
       binding.jobs.add(frame.requestId);
+      // Retries arrive soon after the first attempt. Keep a recent window so a long-lived
+      // worker's binding stays bounded.
+      for (const old of binding.jobs) {
+        if (binding.jobs.size <= PARENT_JOB_REPLAY_WINDOW) break;
+        binding.jobs.delete(old);
+      }
       binding.runtime = frame.workerRuntimeEpoch;
       const abort = new AbortController();
       socket.once("close", () => abort.abort());

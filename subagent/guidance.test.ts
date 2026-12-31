@@ -103,6 +103,24 @@ test("parent job replies stop at the output reply cap", async (t) => {
   await assert.rejects(call("job-over-cap"));
 });
 
+test("parent job replay refusal keeps a bounded recent window", async (t) => {
+  const { broker } = await fixture(t, "root", undefined, async () => ({ ok: true }));
+  const binding = broker.bind(identity("root"));
+  const call = (requestId: string) =>
+    requestGuidance(
+      binding,
+      "worker-runtime",
+      { kind: "parent-job", params: { action: "list" } },
+      undefined,
+      requestId,
+    );
+  for (let i = 0; i <= 1024; i++) await call(`job-${i}`);
+  await assert.rejects(call("job-1024"));
+  await assert.rejects(call("job-1"));
+  // The oldest request ID left the window.
+  assert.deepEqual(await call("job-0"), { ok: true });
+});
+
 test("parent jobs use the authenticated worker scope without creating guidance", async (t) => {
   const calls: unknown[] = [];
   const result = {
