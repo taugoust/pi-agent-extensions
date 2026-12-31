@@ -55,6 +55,9 @@ test("bounded commands preserve model text as data, including slash-looking inst
     "enqueue",
   );
   assert.throws(() => parseTuiWorkerRequest({ ...request, acknowledgment: "replay" }));
+  const completion = { ...request, mode: "follow_up", jobId: `job-${"f".repeat(24)}` };
+  assert.deepEqual(decodeTuiWorkerRequest(Buffer.from(JSON.stringify(completion))), completion);
+  assert.throws(() => parseTuiWorkerRequest({ ...completion, jobId: "foreign" }));
   assert.deepEqual(
     parseTuiWorkerRequest({ ...identity, operation: "receipt", targetRequestId: "prompt-1" }),
     { ...identity, operation: "receipt", targetRequestId: "prompt-1" },

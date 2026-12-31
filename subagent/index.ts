@@ -178,7 +178,11 @@ const INTERNAL_CHILD_IDENTITIES = Symbol("subagent-internal-child-identities");
 
 import { validateVerification } from "./acceptance.ts";
 import { randomUUID } from "node:crypto";
-import { createDelegatedGoalExecutor, type GoalChildHandle } from "./goal-executor.ts";
+import {
+  createDelegatedGoalExecutor,
+  requiredPiAutoPrs,
+  type GoalChildHandle,
+} from "./goal-executor.ts";
 import { dedicatedGoalTools, dedicatedGoalToolsForBackend } from "./goal-tools.ts";
 
 import { guardedPiInvocation, trustedNixStoreFile } from "./pi-invocation.ts";
@@ -1808,13 +1812,22 @@ export default function (pi: ExtensionAPI) {
     };
   };
   const guidanceRoot = path.join(getAgentDir(), "state", "coordinator-guidance-v1");
-  const guidanceNotifications = installGuidance(pi, guidanceRoot, (ctx, record) => {
-    if (!quietState.enqueue(ctx, guidanceUpdate(record)))
-      throw new Error(
-        "Notification not queued. Waiter retained for automatic reconciliation. " +
-          "Inspect /harness-state status.",
-      );
-  });
+  const guidanceNotifications = installGuidance(
+    pi,
+    guidanceRoot,
+    (ctx, record) => {
+      if (!quietState.enqueue(ctx, guidanceUpdate(record)))
+        throw new Error(
+          "Notification not queued. Waiter retained for automatic reconciliation. " +
+            "Inspect /harness-state status.",
+        );
+    },
+    async (scope, callId, params, signal) => {
+      const broker = parentJobBroker(scope.ownerSessionId);
+      if (!broker || !tuiNative) throw new Error("Parent jobs are unavailable");
+      return broker.execute(tuiNative.parentJobIdentity(scope), callId, params, signal);
+    },
+  );
   quietState.setGuidanceSource((ctx) => guidanceNotifications.pending(ctx)?.map(guidanceUpdate));
   pi.on("session_start", async (_event, ctx) => {
     if (!extensionShutDown) quietState.reconcile(ctx);
@@ -1857,6 +1870,8 @@ export default function (pi: ExtensionAPI) {
   };
   const isAuthenticatedPiAutoController = (backend: "native" | "pi-auto") =>
     backend === "pi-auto" && hasLocalAuthenticatedFullBridge();
+  const selectBackend = (params: Record<string, unknown>, bridge = agentSHBridge()) =>
+    selectSubagentBackend(bridge, agentSHStartup, params);
   const nativeTui = (ctx: any) => {
     if (extensionShutDown) return undefined;
     if (process.platform !== "linux") return undefined;
@@ -1868,6 +1883,7 @@ export default function (pi: ExtensionAPI) {
           try {
             return (
               nativeDisposition() === "native" ||
+              hasLocalAuthenticatedFullBridge() ||
               currentSubagentPermissionAuthority()?.active === true
             );
           } catch {
@@ -2316,6 +2332,7 @@ export default function (pi: ExtensionAPI) {
         const executor = createDelegatedGoalExecutor({
           sessionId,
           runtimeId,
+          hasLocalAuthenticatedFullBridge,
           async preflight(entry, previous, backend, _action, launchCwd) {
             assertCurrentParent();
             const disposition = nativeDisposition();
@@ -2537,27 +2554,7 @@ export default function (pi: ExtensionAPI) {
             );
             if (!entry.originBindings?.length)
               throw new Error("Original Pi Auto Goal repository origins are unavailable");
-            return repositories.flatMap((repo) => {
-              const origin = entry.originBindings!.find(
-                (binding) => binding.repository === repo.repository,
-              );
-              if (
-                !origin ||
-                origin.assigned_branch !== repo.assigned_branch ||
-                origin.forgeRepository !== repo.forgeRepository
-              )
-                throw new Error("Applied repository changed its pinned Goal origin");
-              return ["applied", "unchanged"].includes(repo.intent) &&
-                repo.result_commit !== origin.baseline_commit
-                ? [
-                    {
-                      forgeRepository: repo.forgeRepository ?? "",
-                      branch: origin.assigned_branch,
-                      headSha: repo.result_commit,
-                    },
-                  ]
-                : [];
-            });
+            return requiredPiAutoPrs(repositories, entry.originBindings);
           },
           async verifyCompletion(entry) {
             if (!entry.child || entry.child.backend !== "pi-auto")
@@ -2745,7 +2742,10 @@ export default function (pi: ExtensionAPI) {
               entry.id,
               entry.originBindings,
             );
-            return { piAutoContinuity: preparation?.piAutoContinuity };
+            return {
+              piAutoContinuity: preparation?.piAutoContinuity,
+              ...(preparation?.landed ? { landed: true as const } : {}),
+            };
           },
           async launch(
             entry,
@@ -2832,8 +2832,13 @@ export default function (pi: ExtensionAPI) {
               resumePreparation,
             );
           },
-          async attach(entry, child) {
+          // Pi Auto only. The executor waits for a booting MicroVM outside its lane.
+          async awaitReady(_entry, child) {
             await nativeTui(ctx)!.awaitGoalReady(sessionId, child);
+          },
+          async attach(entry, child) {
+            // A native worker waits in the lane, as before.
+            if (child.backend !== "pi-auto") await nativeTui(ctx)!.awaitGoalReady(sessionId, child);
             return await managedHandle(entry, child);
           },
         });
@@ -2884,6 +2889,8 @@ export default function (pi: ExtensionAPI) {
       }
       releaseLocalSubagents = installLocalSubagents({
         sessionId,
+        jobCompletion: async (childId, jobId, message) =>
+          native ? await native.jobCompletion(sessionId, childId, jobId, message) : false,
         goalCompletionWorkers: async () => {
           if (lifecycleClosing || activeSessionId !== sessionId)
             throw new Error("Subagent inventory session changed");
@@ -3507,10 +3514,7 @@ export default function (pi: ExtensionAPI) {
         if (!internalManagedExecution) params = await resolveSubagentProfiles(params, ctx);
         // AgentSH's legacy protocol omits --tools for an empty list, which
         // would turn an explicit zero-tool profile into backend defaults.
-        if (
-          namedProfile &&
-          selectSubagentBackend(agentSHBridge(), agentSHStartup).kind === "agentsh"
-        ) {
+        if (namedProfile && selectBackend(params).kind === "agentsh") {
           const specs = params.tasks ?? params.chain ?? [params];
           if (specs.some((spec: any) => Array.isArray(spec.tools) && spec.tools.length === 0))
             throw new Error(
@@ -3728,11 +3732,7 @@ export default function (pi: ExtensionAPI) {
       if (requestedWorktrees) {
         if (params.worktree !== undefined && (params.tasks || params.chain))
           throw new Error("Set worktree on each task/chain item, not on the group");
-        if (
-          params.action ||
-          params.mode === "draft" ||
-          selectSubagentBackend(agentSHBridge(), agentSHStartup).kind !== "native"
-        )
+        if (params.action || params.mode === "draft" || selectBackend(params).kind !== "native")
           throw new Error(
             "Worktree launch is supported by native Linux workers only. No backend " +
               "fallback is allowed",
@@ -3762,9 +3762,7 @@ export default function (pi: ExtensionAPI) {
       ].some((spec: any) => spec.verification?.length);
       if (
         configuredVerification &&
-        (selectSubagentBackend(agentSHBridge(), agentSHStartup).kind !== "native" ||
-          params.action ||
-          params.mode === "draft")
+        (selectBackend(params).kind !== "native" || params.action || params.mode === "draft")
       ) {
         return {
           content: [
@@ -3781,7 +3779,7 @@ export default function (pi: ExtensionAPI) {
       }
       if (params.verification !== undefined && (params.tasks || params.chain))
         throw new Error("Configure verification on each task/chain item, not on the group");
-      const selected = selectSubagentBackend(agentSHBridge(), agentSHStartup);
+      const selected = selectBackend(params);
       if (selected.kind === "unavailable") throw new Error(selected.message);
       if (selected.kind === "native") {
         if (!nativeSubagentRequestSupported(params))
@@ -3811,7 +3809,7 @@ export default function (pi: ExtensionAPI) {
           );
         }
         const bridge = agentSHBridge();
-        const backend = selectSubagentBackend(bridge, agentSHStartup);
+        const backend = selectBackend(params, bridge);
         if (backend.kind === "unavailable") throw new Error(backend.message);
         if (backend.kind === "agentsh" && permissionSelection?.selected) {
           throw new Error(
@@ -3895,7 +3893,7 @@ export default function (pi: ExtensionAPI) {
         );
       }
       const bridge = agentSHBridge();
-      const backend = selectSubagentBackend(bridge, agentSHStartup);
+      const backend = selectBackend(params, bridge);
       if (backend.kind === "unavailable") throw new Error(backend.message);
       if (backend.kind === "agentsh" && permissionSelection?.selected) {
         throw new Error(
@@ -3958,7 +3956,7 @@ export default function (pi: ExtensionAPI) {
       const bridge = agentSHBridge();
       const disposition = bridgeDisposition(bridge);
       if (
-        (disposition.kind === "full" || disposition.kind === "unavailable") &&
+        (disposition.kind === "unavailable" || selectBackend(args, bridge).kind === "agentsh") &&
         bridge?.subagentAdapter
       ) {
         return bridge.subagentAdapter.renderCall(args, theme);

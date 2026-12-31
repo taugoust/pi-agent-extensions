@@ -1,4 +1,5 @@
 import { launchStarted, type LaunchRecord } from "./launch-record-machine.ts";
+import { launchModeDisposition } from "./launch-mode.ts";
 
 export type Action =
   | "observe"
@@ -186,11 +187,9 @@ export function step(_state: State, event: Event): Result {
         !f.closed &&
         !f.canceled &&
         !!f.ready &&
-        (f.launchMode === "guard-only"
-          ? f.disposition === "guard-only"
-          : f.launchMode === "pi-auto-controller"
-            ? f.disposition === "full" && f.piAutoController === true
-            : f.disposition === "native");
+        (f.launchMode === "pi-auto-controller"
+          ? f.disposition === "full" && f.piAutoController === true
+          : f.disposition === launchModeDisposition(f.launchMode));
       break;
     case "sendPromptsAfterStart":
       accepted =
@@ -200,11 +199,9 @@ export function step(_state: State, event: Event): Result {
         !f.reaped &&
         !f.exited &&
         !!f.ready &&
-        (f.launchMode === "guard-only"
-          ? f.disposition === "guard-only"
-          : f.launchMode === "pi-auto-controller"
-            ? f.disposition === "full" && f.piAutoController === true
-            : f.disposition === "native");
+        (f.launchMode === "pi-auto-controller"
+          ? f.disposition === "full" && f.piAutoController === true
+          : f.disposition === launchModeDisposition(f.launchMode));
       break;
     case "sendPromptsAfterStartWrapper":
       accepted = true;
@@ -324,11 +321,9 @@ export function step(_state: State, event: Event): Result {
         !f.reapReserved &&
         !f.canceled &&
         f.ready &&
-        (f.launchMode === "guard-only"
-          ? f.disposition === "guard-only"
-          : f.launchMode === "pi-auto-controller"
-            ? f.disposition === "full" && f.piAutoController === true
-            : f.disposition === "native")
+        (f.launchMode === "pi-auto-controller"
+          ? f.disposition === "full" && f.piAutoController === true
+          : f.disposition === launchModeDisposition(f.launchMode))
           ? "scheduleGroup"
           : "skipGroup",
     };

@@ -4,8 +4,8 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { HARNESS_READONLY_KEY } from "../shared/harness-readonly.ts";
-import { localSubagents } from "../shared/local-subagents.ts";
-import { delegatedGoalExecutor } from "../workflows/goal-execution.ts";
+import { currentLocalSubagents } from "../shared/local-subagents.ts";
+import { currentDelegatedGoalExecutor } from "../workflows/goal-execution.ts";
 import { TUI_WORKER_MANIFEST_ENV } from "../shared/tui-worker-protocol.ts";
 import { ownerLockHeld } from "./owner-lock.ts";
 import { initializeNativeGroupStore } from "./native-group-store.ts";
@@ -90,15 +90,15 @@ async function leases(): Promise<string[]> {
 function sessionSnapshot(sessionId: string) {
   return {
     leases: [] as string[],
-    controller: localSubagents?.sessionId === sessionId,
-    delegatedGoalExecutor: delegatedGoalExecutor !== undefined,
+    controller: currentLocalSubagents()?.sessionId === sessionId,
+    delegatedGoalExecutor: currentDelegatedGoalExecutor() !== undefined,
     readonlySubagents: globals[HARNESS_READONLY_KEY]?.subagents !== undefined,
   };
 }
 
 function assertNoSessionGlobals(sessionId: string) {
-  assert.equal(localSubagents?.sessionId === sessionId, false);
-  assert.equal(delegatedGoalExecutor, undefined);
+  assert.equal(currentLocalSubagents()?.sessionId === sessionId, false);
+  assert.equal(currentDelegatedGoalExecutor(), undefined);
   assert.equal(globals[HARNESS_READONLY_KEY]?.subagents, undefined);
 }
 
@@ -161,7 +161,7 @@ test(
         held.some((file) => /\/owner-[0-9a-f]{32}\.flock$/.test(file)),
         `normal start did not activate the native manager: ${held.join(", ")}`,
       );
-      assert.equal(localSubagents?.sessionId, "completed-start-session");
+      assert.equal(currentLocalSubagents()?.sessionId, "completed-start-session");
       const api = globals[HARNESS_READONLY_KEY].subagents;
       const first = await api.list({ sessionId });
       const second = await api.list({ sessionId, cursor: first.nextCursor });

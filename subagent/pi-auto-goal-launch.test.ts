@@ -177,6 +177,7 @@ test("pi-auto helper starts the regular worker lifecycle exactly once", async ()
     launchMode: process.env.PI_TUI_WORKER_LAUNCH_MODE,
   };
   let starts = 0;
+  const workerStarted = Symbol.for("pi-agent-extensions.tui-worker-started");
   try {
     process.env.PI_AUTO_GOAL_WORKER = "1";
     process.env.PI_DEDICATED_GOAL_CHILD = "1";
@@ -188,6 +189,13 @@ test("pi-auto helper starts the regular worker lifecycle exactly once", async ()
       starts++;
     });
     assert.equal(starts, 1);
+    // pi-auto loads the bundle too. Its worker entry, in its own module graph, starts first.
+    (globalThis as Record<symbol, unknown>)[workerStarted] = true;
+    await activatePiAutoGoalWorker({} as any, async () => {
+      starts++;
+    });
+    assert.equal(starts, 1);
+    delete (globalThis as Record<symbol, unknown>)[workerStarted];
     process.env.PI_DEDICATED_GOAL_BINDING = JSON.stringify({
       ...managed,
       token: "f".repeat(64),
@@ -211,6 +219,7 @@ test("pi-auto helper starts the regular worker lifecycle exactly once", async ()
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
+    delete (globalThis as Record<symbol, unknown>)[workerStarted];
     await rm(root, { recursive: true, force: true });
   }
 });

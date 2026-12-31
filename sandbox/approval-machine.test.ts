@@ -257,6 +257,30 @@ test("human success, session reconciliation, abort, 404 and errors", () => {
   assert.equal(finished.resolving.size, 0);
   assert.equal(finished.promptAbortControllers.size, 0);
   assert.equal(finished.approvalFlights.size, 0);
+  const reconnected = run(finished, { type: "connected" }).state;
+  const snapshot = run(reconnected, { type: "snapshot", ids: ["a", "sibling"] }).state;
+  const retry = run(snapshot, { type: "enqueue", id: "a", egress: false });
+  assert.equal(retry.route, "auto");
+  assert.equal(retry.state.pendingCount, snapshot.pendingCount);
+  const reopened = run(retry.state, {
+    type: "human-start",
+    id: "a",
+    token: replacement,
+    hasUI: true,
+  });
+  assert.equal(reopened.route, "prompt");
+  rejected(reopened.state, { type: "enqueue", id: "a", egress: false }, "seen");
+  const reset = run(reopened.state, { type: "reset" }).state;
+  const successor = run(pending(undefined, false, "a", reset), {
+    type: "human-start",
+    id: "a",
+    token,
+    hasUI: true,
+  }).state;
+  const late = run(successor, { type: "human-finish", id: "a", token: replacement }).state;
+  assert.equal(late.promptAbortControllers.get("a"), token);
+  assert(late.resolving.has("a"));
+  rejected(late, { type: "enqueue", id: "a", egress: false }, "seen");
 });
 
 test("auto admission reserves only classification or watch and otherwise hands off", () => {
@@ -504,10 +528,6 @@ test("reset and shutdown abort owned prompts and preserve in-flight cleanup sema
   assert.equal(old.rejection, "stale-token");
   assert.equal(old.state.promptAbortControllers.get("a"), replacement);
   assert(old.state.resolving.has("a"));
-  // Human cleanup was not identity guarded. This extraction deliberately does not change it.
-  const humanFinished = run(replaced, { type: "human-finish", id: "a", token }).state;
-  assert.equal(humanFinished.promptAbortControllers.size, 0);
-  assert.equal(humanFinished.resolving.size, 0);
   // Watch flights have no controller and survive reset until their finally block runs.
   const watch = run(pending(), {
     type: "auto-start",

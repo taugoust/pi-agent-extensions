@@ -1,6 +1,7 @@
 import {
   agentSHRuntimeDisposition,
   classifyAgentSHStartup,
+  isAgentSHChildProcess,
   type AgentSHRuntimeState,
   type AgentSHStartupClassification,
 } from "../shared/agentsh-mode.js";
@@ -13,7 +14,10 @@ export type AdaptiveSupervisorState = AgentSHRuntimeState & {
 };
 
 import type { AgentSHPiAPI } from "../sandbox/api.ts";
-export type AdaptiveSubagentBridge = Pick<AgentSHPiAPI, "getSupervisorState" | "subagentAdapter">;
+export type AdaptiveSubagentBridge = Pick<
+  AgentSHPiAPI,
+  "getSupervisorState" | "subagentAdapter" | "prepareNativeChild"
+>;
 
 export type AdaptiveSubagentBackend =
   | { kind: "native" }
@@ -24,6 +28,8 @@ export type AdaptiveSubagentBackend =
 export function selectSubagentBackend(
   bridge: AdaptiveSubagentBridge | undefined,
   startup: AgentSHStartupClassification = classifyAgentSHStartup(process.env),
+  params: Record<string, unknown> = {},
+  env: NodeJS.ProcessEnv = process.env,
 ): AdaptiveSubagentBackend {
   let state: AdaptiveSupervisorState | undefined;
   try {
@@ -35,7 +41,20 @@ export function selectSubagentBackend(
     state = { configured: true, active: false };
   }
   const disposition = agentSHRuntimeDisposition(startup, state);
-  if (disposition.kind === "full" && bridge?.subagentAdapter) return { kind: "agentsh" };
+  const nativeChildRequest =
+    startup.kind === "full" &&
+    disposition.protocol === "rest" &&
+    Boolean(env.PI_TUI_AGENTSH_CHILD_LAUNCHER) &&
+    env.PI_AUTO !== "1" &&
+    !isAgentSHChildProcess(env) &&
+    env.PI_AGENTSH_REMOTE !== "ssh" &&
+    env.PI_AGENTSH_TARGET_KIND !== "ssh" &&
+    !env.PI_AGENTSH_REMOTE_TARGET?.trim() &&
+    nativeSubagentRequestSupported(params);
+  if (disposition.kind === "full") {
+    if (nativeChildRequest && bridge?.prepareNativeChild) return { kind: "native" };
+    if (!nativeChildRequest && bridge?.subagentAdapter) return { kind: "agentsh" };
+  }
   if (disposition.kind === "native" || disposition.kind === "guard-only") return { kind: "native" };
 
   const detail = state?.lastError

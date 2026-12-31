@@ -7,7 +7,7 @@ import { readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { goalBackendSettings } from "../shared/goal-backend-settings.ts";
-import { delegatedGoalExecutor } from "../workflows/goal-execution.ts";
+import { currentDelegatedGoalExecutor } from "../workflows/goal-execution.ts";
 import { workflowService } from "../workflows/service-contract.ts";
 
 async function dispatchRows(childId: string) {
@@ -78,7 +78,7 @@ export function registerDedicatedCoordinatorProbe(pi: any, append: (row: any) =>
     description: "Test-owned dedicated coordinator launch and resume",
     parameters: { type: "object", properties: {}, additionalProperties: false },
     async execute(_id: string, _params: unknown, _signal: unknown, _update: unknown, ctx: any) {
-      const executor = delegatedGoalExecutor as any;
+      const executor = currentDelegatedGoalExecutor() as any;
       assert(executor, "actual subagent session_start must install the dedicated executor");
       const entry = {
         id: randomUUID(),

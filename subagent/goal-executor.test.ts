@@ -1939,3 +1939,307 @@ test("Pi Auto Resume uses retained backend and one exact preflight receipt", asy
   assert.equal(child.attempt, retainedChild.attempt);
   assert.equal(launches, 1);
 });
+
+test("a booting Pi Auto VM leaves other Goals' operations free, and pause stops it", async () => {
+  /** One Goal's worker. Its readiness waits until `ready` resolves. */
+  const worker = (id: string) => ({
+    id,
+    ready: Promise.withResolvers<void>(),
+    isReady: false,
+    status: null as null | "active" | "paused",
+    calls: [] as string[],
+  });
+  type Worker = ReturnType<typeof worker>;
+  const workers = new Map<string, Worker>([
+    ["vm", worker("vm")],
+    ["other", worker("other")],
+    ["paused", worker("paused")],
+  ]);
+  const snapshot = (w: Worker) => ({
+    goalId: w.id,
+    activationId: `activation-${w.id}`,
+    status: w.status!,
+    executionStopped: w.status !== "active",
+    waiting: null,
+  });
+  const handle = (w: Worker): GoalChildHandle => ({
+    managed: true,
+    backend: "pi-auto",
+    piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+    identity: {
+      sessionId: "owner",
+      runtimeId: "runtime",
+      taskId: `task-${w.id}`,
+      childId: `child-${w.id}`,
+      jobId: `job-${w.id}`,
+      attempt: 1,
+      workerEpoch: `epoch-${w.id}`,
+    },
+    async start() {
+      w.calls.push("start");
+      w.status = "active";
+      return snapshot(w);
+    },
+    resume: async () => assert.fail("nothing resumes"),
+    async pause() {
+      w.calls.push("pause");
+      w.status = "paused";
+      return snapshot(w);
+    },
+    observe: async () => snapshot(w),
+    settle: async () => snapshot(w),
+    async stop() {
+      w.calls.push("stop");
+    },
+  });
+  const executor = createDelegatedGoalExecutor({
+    sessionId: "owner",
+    runtimeId: "runtime",
+    selectBackend: () => "pi-auto",
+    async launch(goal) {
+      const w = workers.get(goal.id)!;
+      const { taskId, childId, jobId, attempt } = handle(w).identity;
+      return {
+        taskId,
+        childId,
+        jobId,
+        attempt,
+        backend: "pi-auto",
+        piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+      };
+    },
+    async awaitReady(goal) {
+      const w = workers.get(goal.id)!;
+      await w.ready.promise;
+      w.isReady = true;
+    },
+    attach: async (goal) => handle(workers.get(goal.id)!),
+    async recover(goal) {
+      assert.equal(
+        workers.get(goal.id)!.isReady,
+        true,
+        "recovered a worker that is still starting",
+      );
+      return null;
+    },
+    async verifyStopped() {},
+  });
+  /** Settles within a second, so it isn't queued behind the booting worker. */
+  const waited = new Error("operation waited on the booting worker");
+  const prompt = <T>(work: Promise<T>) =>
+    Promise.race([work, new Promise<never>((_, reject) => setTimeout(() => reject(waited), 1000))]);
+  /** Resolves once a ready worker's bind, queued after its readiness, has run. */
+  const bound = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await attached(executor);
+  };
+  const goal = (id: string) => ({ ...entry(id), status: "active" as const });
+  const other = { ...goal("other"), child: await launched(executor, "start", goal("other")) };
+  workers.get("other")!.ready.resolve();
+  await bound();
+  assert.deepEqual(workers.get("other")!.calls, ["start"]);
+  // The VM Goal and a Goal paused while booting both wait for their worker.
+  const vm = { ...goal("vm"), child: await launched(executor, "start", goal("vm")) };
+  const paused = { ...goal("paused"), child: await launched(executor, "start", goal("paused")) };
+  assert.equal((await prompt(executor.observe(vm)))?.status, "active");
+  assert.equal((await prompt(executor.observe(other)))?.status, "active");
+  assert.equal((await prompt(executor.pause(other)))?.status, "paused");
+  // Pausing a booting Goal answers right away. Its worker can't be stopped until it's ready.
+  await assert.rejects(prompt(executor.pause(paused)), (error) => error !== waited);
+  // So does the registry's stop check on a retry, without reaching for the worker.
+  await assert.rejects(
+    prompt(executor.verifyStopped(paused)),
+    (error) => error !== waited && !(error instanceof assert.AssertionError),
+  );
+  workers.get("vm")!.ready.resolve();
+  workers.get("paused")!.ready.resolve();
+  await bound();
+  assert.deepEqual(workers.get("vm")!.calls, ["start"]);
+  // A Goal paused while it waited never starts. Its ready worker is stopped instead.
+  assert.deepEqual(workers.get("paused")!.calls, ["stop"]);
+  await executor.pause(paused);
+});
+
+test("pause during a native worker's startup waits and pauses the started Goal", async () => {
+  const ready = Promise.withResolvers<void>();
+  let status: null | "active" | "paused" = null;
+  const calls: string[] = [];
+  const snapshot = () => ({
+    goalId: "native",
+    activationId: "activation-native",
+    status: status!,
+    executionStopped: status !== "active",
+    waiting: null,
+  });
+  const handle: GoalChildHandle = {
+    managed: true,
+    identity: {
+      sessionId: "owner",
+      runtimeId: "runtime",
+      taskId: "task-native",
+      childId: "child-native",
+      jobId: "job-native",
+      attempt: 1,
+      workerEpoch: "epoch-native",
+    },
+    async start() {
+      calls.push("start");
+      status = "active";
+      return snapshot();
+    },
+    resume: async () => assert.fail("nothing resumes"),
+    async pause() {
+      calls.push("pause");
+      status = "paused";
+      return snapshot();
+    },
+    observe: async () => snapshot(),
+    settle: async () => snapshot(),
+    async stop() {
+      calls.push("stop");
+    },
+  };
+  const executor = createDelegatedGoalExecutor({
+    sessionId: "owner",
+    runtimeId: "runtime",
+    async launch() {
+      const { taskId, childId, jobId, attempt } = handle.identity;
+      return { taskId, childId, jobId, attempt, backend: "native" };
+    },
+    awaitReady: async () => assert.fail("a native worker waits in the lane"),
+    // A native attach waits for its worker in the lane.
+    async attach() {
+      await ready.promise;
+      return handle;
+    },
+    async verifyStopped() {},
+  });
+  const goal = { ...entry("native"), status: "active" as const };
+  const active = { ...goal, child: await launched(executor, "start", goal) };
+  let settled = false;
+  const pausing = executor.pause(active).finally(() => (settled = true));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(settled, false, "pause waits for the starting worker");
+  ready.resolve();
+  assert.equal((await pausing)?.status, "paused");
+  // Pause then stops the paused worker, as for any started Goal.
+  assert.deepEqual(calls, ["start", "pause", "stop"]);
+});
+
+test("a pushed non-forge Pi Auto repository needs its publish receipt, not a PR", async () => {
+  const { assertHostPrCoverage } = await import("../workflows/goal/host-publication-gate.ts");
+  const origin = {
+    name: "project",
+    repository: "/workspace/project",
+    assigned_branch: "feature/goal",
+    baseline_commit: "a".repeat(40),
+  };
+  const applied = (published: boolean) => ({
+    ...origin,
+    result_commit: "b".repeat(40),
+    intent: "applied" as const,
+    published,
+  });
+  let row = applied(true);
+  const executor = createDelegatedGoalExecutor({
+    sessionId: "owner",
+    runtimeId: "runtime",
+    ...launching(() => {
+      throw new Error("no launch in this test");
+    }),
+    async verifyCompletion() {
+      return { requiresPrs: true, repositories: [row] };
+    },
+  });
+  const goal = {
+    ...entry("local-remote"),
+    originBindings: [origin],
+    child: {
+      taskId: "task",
+      childId: "child",
+      jobId: "job",
+      attempt: 1,
+      backend: "pi-auto" as const,
+      piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+      repos: [origin.repository],
+    },
+  };
+  // The old requirement was a PR with an empty forge, which no registration could cover.
+  assert.throws(() =>
+    assertHostPrCoverage(
+      [{ forgeRepository: "", branch: origin.assigned_branch, headSha: row.result_commit }],
+      [],
+    ),
+  );
+  const verification = await executor.verifyCompletion(goal);
+  assert.deepEqual(verification, { requiresPrs: false, requiredPrs: [] });
+  assertHostPrCoverage(verification ? verification.requiredPrs : [], []);
+  row = applied(false);
+  await assert.rejects(executor.verifyCompletion(goal));
+});
+
+test("resume does not pause a fresh Pi Auto worker whose Goal is already stopped", async () => {
+  let activation = 1,
+    status: "active" | "paused" = "paused",
+    paused = 0;
+  const snapshot = () => ({
+    goalId: "logical-goal",
+    activationId: `activation-${activation}`,
+    status,
+    executionStopped: status !== "active",
+    waiting: null,
+  });
+  const piAuto = {
+    backend: "pi-auto" as const,
+    piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+    repos: ["/workspace/project"],
+  };
+  // A Pi Auto worker ends itself once its Goal settles, so a pause here would end it.
+  const handle: GoalChildHandle = {
+    managed: true,
+    ...piAuto,
+    identity: {
+      sessionId: "owner",
+      runtimeId: "worker-runtime",
+      taskId: "task",
+      childId: "child-2",
+      jobId: "job-2",
+      attempt: 2,
+      workerEpoch: "worker-epoch-2",
+    },
+    async start() {
+      return snapshot();
+    },
+    async resume() {
+      assert.equal(paused, 0, "the fresh worker is still running");
+      status = "active";
+      activation++;
+      return snapshot();
+    },
+    async pause() {
+      paused++;
+      status = "paused";
+      return snapshot();
+    },
+    async observe() {
+      return snapshot();
+    },
+    async stop() {},
+  };
+  const executor = createDelegatedGoalExecutor({
+    sessionId: "owner",
+    runtimeId: "parent",
+    ...launching(() => handle),
+    async recover() {
+      return null;
+    },
+    async verifyStopped() {},
+  });
+  const e = entry("paused-pi-auto-goal");
+  e.repos = piAuto.repos;
+  e.child = { taskId: "task", childId: "child-1", jobId: "job-1", attempt: 1, ...piAuto };
+  await launched(executor, "resume", e);
+  await attached(executor);
+  assert.equal(paused, 0);
+  assert.equal(status, "active");
+});

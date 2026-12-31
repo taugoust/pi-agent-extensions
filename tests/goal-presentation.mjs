@@ -28,6 +28,8 @@ const { registerGoalManagement } = await jiti.import(
 );
 const { GoalRuntime } = await jiti.import(join(sourceRoot, "workflows/goal/runtime.ts"));
 const workflow = await jiti.import(join(sourceRoot, "workflows/service-contract.ts"));
+const execution = await jiti.import(join(sourceRoot, "workflows/goal-execution.ts"));
+const modelControl = await jiti.import(join(sourceRoot, "workflows/goal/model-control.ts"));
 const { createLifetime } = await jiti.import(join(sourceRoot, "shared/runtime-lifetime.ts"));
 const { bindGoalMutations } = await jiti.import(join(sourceRoot, "workflows/goal/mutations.ts"));
 const { mutateProgress } = await jiti.import(join(sourceRoot, "shared/goal-progress.ts"));
@@ -38,11 +40,14 @@ const theme = { fg: (_color, text) => text, bold: (text) => text };
 function fixture() {
   let tool;
   const entries = [];
+  const handlers = new Map();
   const pi = {
     registerTool(t) {
       tool = t;
     },
-    on() {},
+    on(event, handler) {
+      handlers.set(event, handler);
+    },
     events: new EventEmitter(),
     appendEntry(customType, data) {
       entries.push({ type: "custom", customType, data });
@@ -75,10 +80,62 @@ function fixture() {
     runtime,
     tool,
     ctx,
+    handlers,
     create,
     execute: (params) => tool.execute("test", params, undefined, undefined, ctx),
   };
 }
+test("attached full mode steers Goal and PR requests from update_progress to saved Goals", (t) => {
+  // Install one executor and vary its answer. Workers keep update_progress create.
+  for (const key of ["PI_TUI_WORKER_MANIFEST", "PI_SUBAGENT_ID"]) {
+    const previous = process.env[key];
+    delete process.env[key];
+    t.after(() => {
+      if (previous !== undefined) process.env[key] = previous;
+    });
+  }
+  let full = false;
+  t.after(
+    execution.installDelegatedGoalExecutor({
+      sessionId: "offline",
+      hasLocalAuthenticatedFullBridge: () => full,
+    }),
+  );
+  for (const [attached, setting, steered] of [
+    [false, undefined, false],
+    [false, true, false],
+    [true, undefined, true],
+    [true, true, true],
+    [true, false, false],
+  ]) {
+    full = attached;
+    const f = fixture();
+    f.runtime.settings = {
+      ...f.runtime.settings,
+      experimental: setting === undefined ? {} : { piAutoCoordinator: setting },
+    };
+    const toolGuidelines = { goal_manage: ["existing"], update_progress: ["existing"] };
+    f.handlers.get("before_agent_start")({ systemPromptOptions: { toolGuidelines } });
+    assert.deepEqual(
+      toolGuidelines,
+      steered
+        ? {
+            goal_manage: ["existing", modelControl.PI_AUTO_SAVED_GOAL_GUIDELINE],
+            update_progress: ["existing", modelControl.PI_AUTO_PROGRESS_GUIDELINE],
+          }
+        : { goal_manage: ["existing"], update_progress: ["existing"] },
+      `attached=${attached} piAutoCoordinator=${setting}`,
+    );
+    const toolCall = f.handlers.get("tool_call");
+    assert.deepEqual(
+      toolCall({ toolName: "update_progress", input: { action: "create", steps: [] } }),
+      steered ? { block: true, reason: modelControl.PI_AUTO_CURRENT_GOAL_BLOCK } : undefined,
+    );
+    assert.equal(toolCall({ toolName: "update_progress", input: { action: "update" } }), undefined);
+    assert.equal(toolCall({ toolName: "goal_manage", input: { action: "create" } }), undefined);
+  }
+});
+
 test("goal_manage creates paused saved goals and dispatches controls", async () => {
   const f = fixture();
   const calls = [];

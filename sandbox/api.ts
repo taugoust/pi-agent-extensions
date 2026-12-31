@@ -241,6 +241,19 @@ export type AgentSHEditFileOptions = {
   signal?: AbortSignal;
 };
 
+export type AgentSHNativeChildRequest = {
+  subagent_id: string;
+  request_id: string;
+  depth: number;
+  cwd: string;
+};
+
+export type AgentSHNativeChild = {
+  cwd: string;
+  env: Record<string, string>;
+  revoke(): Promise<void>;
+};
+
 export type AgentSHSpawnSubagentOptions = {
   actor?: AgentSHActor;
   signal?: AbortSignal;
@@ -374,6 +387,8 @@ export type AgentSHPiAPI = AgentSHDirenvAPI & {
   writeFile(path: string, content: string, options?: AgentSHWriteFileOptions): Promise<unknown>;
   editFile(path: string, edits: AgentSHEdit[], options?: AgentSHEditFileOptions): Promise<unknown>;
   spawnSubagent(params: JsonObject, options?: AgentSHSpawnSubagentOptions): Promise<unknown>;
+  prepareNativeChild(request: AgentSHNativeChildRequest): Promise<AgentSHNativeChild>;
+  revokeNativeChild(environment: Record<string, string>): Promise<void>;
   subagentAdapter?: AgentSHSubagentAdapter;
   resolveApproval(approvalId: string, resolution: AgentSHApprovalResolution): Promise<unknown>;
   /** Ask AgentSH for a pane or process approval and wait for the answer. */
@@ -410,6 +425,11 @@ export type AgentSHPiAPI = AgentSHDirenvAPI & {
     lastError?: string;
   };
 };
+
+/** The retained REST credential belongs to a supervisor other than the active one. */
+export class AgentSHNoTransportAuthorityError extends Error {
+  name = "AgentSHNoTransportAuthorityError";
+}
 
 let installed: AgentSHPiAPI | undefined;
 

@@ -12,7 +12,7 @@ import {
   MAX_PI_AUTO_GOAL_STATE_BYTES,
   readPrivateJson,
 } from "./tui-worker-store.ts";
-import tuiWorkerExtension from "./tui-worker-extension.ts";
+import tuiWorkerExtension, { tuiWorkerStartedInProcess } from "./tui-worker-extension.ts";
 
 /** Validate and start the ordinary managed worker exactly once inside the pi-auto host Pi. */
 export async function activatePiAutoGoalWorker(
@@ -87,6 +87,9 @@ export async function activatePiAutoGoalWorker(
     return;
   }
 
+  // The bundle's worker entry, loaded first in its own module graph, already started
+  // the single worker. Starting another registers every Goal tool twice.
+  if (tuiWorkerStartedInProcess()) return;
   // This installs control.sock and, through its managed-goal path, goal.sock and
   // the single goal-worker instance. Do not initialize goalWorker separately.
   await startWorker(pi);

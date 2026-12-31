@@ -348,6 +348,62 @@ test("main-owned subGoals retain dependency admission and independent coordinato
   assert.equal(new Set(f.startedEntries.map((entry) => entry.id)).size, 2);
 });
 
+test("Pause of a Pi Auto Goal names its sealed Draft for landing", async (t) => {
+  const f = await discoveryFixture(t, false);
+  const created = await f.service.manageSavedGoal(
+    {
+      scope: "saved",
+      action: "create",
+      objective: "Land the sealed Draft",
+      request_id: "create-landing",
+    },
+    f.ctx,
+  );
+  f.service.dispose();
+  f.runtime.lifetime = createLifetime();
+  const store = new TaskwarriorGoalBackend(f.sessionId, goalBackendSettings());
+  const state = await store.load();
+  const entry = state.entries.find((item) => item.id === created.goal.id);
+  entry.revision++;
+  state.revision++;
+  entry.status = "active";
+  entry.repos = [f.root];
+  entry.child = {
+    backend: "pi-auto",
+    piAutoWorkerBin: "/nix/store/pinned/bin/pi-auto-worker",
+    repos: [f.root],
+    taskId: "task:land",
+    childId: "child:land",
+    jobId: "job:land",
+    attempt: 1,
+  };
+  await store.save(state);
+  const view = {
+    draftId: "session-12345678-1234-4234-9234-123456789abc",
+    checkedAt: 123,
+    vm: [],
+    summary: "VM resource state is unknown.",
+  };
+  const executor = execution.currentDelegatedGoalExecutor();
+  executor.piAutoGoalView = async () => view;
+  executor.pause = async () => ({ status: "paused", executionStopped: true });
+  const service = await createWorkflowService(
+    { appendEntry() {} },
+    f.ctx,
+    f.runtime,
+    {},
+    { get: () => ({}) },
+    () => false,
+  );
+  t.after(() => service.dispose());
+  const paused = await service.manageSavedGoal(
+    { scope: "saved", action: "pause", goal_id: entry.id, request_id: "pause-landing" },
+    f.ctx,
+  );
+  assert.equal(paused.goal.status, "paused");
+  assert.equal(paused.goal.piAuto.draftId, view.draftId);
+});
+
 test("saved Goal views and requested snapshots expose selected host VM diagnostics", async (t) => {
   const f = await discoveryFixture(t, false);
   const created = await f.service.manageSavedGoal(
@@ -402,7 +458,7 @@ test("saved Goal views and requested snapshots expose selected host VM diagnosti
     summary: "VM resources were inspected.",
   };
   let inspections = 0;
-  execution.delegatedGoalExecutor.piAutoGoalView = async (observed) => {
+  execution.currentDelegatedGoalExecutor().piAutoGoalView = async (observed) => {
     inspections++;
     assert.deepEqual(observed.child, entry.child);
     return view;
@@ -491,7 +547,7 @@ test("saved Goal views and requested snapshots expose selected host VM diagnosti
     await assert.rejects(service.handle({ ...snapshotRequest, ...fields }));
     assert.equal(inspections, 2);
   }
-  delete execution.delegatedGoalExecutor.piAutoGoalView;
+  delete execution.currentDelegatedGoalExecutor().piAutoGoalView;
   const refused = await service.handle({ ...snapshotRequest, inspectGoalId: entry.id });
   const unavailable = refused.delegatedGoals.entries.find((goal) => goal.id === entry.id).piAuto;
   assert.equal(unavailable.draftId, null);
@@ -687,7 +743,7 @@ for (const changedDiagnostic of ["detail", "note", "rows", "rows-unchanged", nul
     const id = created.goal.id;
     let eligibilityChecks = 0;
     let reportReads = 0;
-    const backend = execution.delegatedGoalExecutor;
+    const backend = execution.currentDelegatedGoalExecutor();
     backend.verifyLegacyForget = async () => {
       eligibilityChecks++;
     };
@@ -798,7 +854,7 @@ test("saved Clear service forwards the exact captured failed Start proof", async
   await store.save(initial);
   await store.saveIntent([intent]);
   let proofs = 0;
-  const backend = execution.delegatedGoalExecutor;
+  const backend = execution.currentDelegatedGoalExecutor();
   backend.verifyClearable = async (context) => {
     proofs++;
     assert.deepEqual(context.child, entry.child);
@@ -874,7 +930,7 @@ test("saved Clear works after a pinned pi-auto repository was removed", async (t
       writerEpoch: "prior-runtime",
     },
   ]);
-  execution.delegatedGoalExecutor.verifyClearable = async () => {};
+  execution.currentDelegatedGoalExecutor().verifyClearable = async () => {};
   rmSync(repository, { recursive: true, force: true });
   const reloaded = await createWorkflowService(
     {
@@ -1186,7 +1242,7 @@ test("saved PR failures recover and merged-green events durably complete the Goa
     .hostPrFailures[0];
   assert.deepEqual([reconsidered.eventId, f.starts()], [event.watchEventId, 0]);
   const verified = [];
-  const executor = execution.delegatedGoalExecutor;
+  const executor = execution.currentDelegatedGoalExecutor();
   for (const method of ["verifyStopped", "verifyCleanup", "verifyPublishedPr"])
     executor[method] = async () => verified.push(method);
   executor.verifyCompletion = async () => {
@@ -1332,7 +1388,7 @@ test("saved Start commits its child after caller cancellation (#894)", async (t)
     f.ctx,
   );
   const abort = new AbortController();
-  const executor = execution.delegatedGoalExecutor;
+  const executor = execution.currentDelegatedGoalExecutor();
   const start = executor.start;
   executor.start = async (entry) => {
     const child = await start(entry);
@@ -1610,7 +1666,7 @@ test("host PR revision races retry once without changing the authorized Goal sco
       let stops = 0,
         publications = 0,
         coverage = 0;
-      const executor = execution.delegatedGoalExecutor;
+      const executor = execution.currentDelegatedGoalExecutor();
       executor.verifyStopped = async (value) => {
         stops++;
         assert.deepEqual(value.child, exactChild);
@@ -1774,7 +1830,7 @@ test("budget-limited host PR registration preserves accounting and attempt fence
     let stops = 0,
       publications = 0,
       resumes = 0;
-    const executor = execution.delegatedGoalExecutor;
+    const executor = execution.currentDelegatedGoalExecutor();
     executor.resume = async () => {
       resumes++;
       assert.fail("no model work");
@@ -2072,7 +2128,7 @@ test(
     assert.equal(second.goal.id, b.id);
     const paused = await control({ action: "pause", goal_id: a.id, request_id: "pause-first" });
     assert.equal(paused.goal.status, "paused");
-    execution.delegatedGoalExecutor.resume = async (e) => ({
+    execution.currentDelegatedGoalExecutor().resume = async (e) => ({
       ...e.child,
       childId: "new-child",
       jobId: "new-job",
@@ -2103,7 +2159,7 @@ test("saved controls apply while the coordinator updates its checklist (#896)", 
   const other = await control({ action: "create", objective: "Unrelated Goal" });
   const id = created.goal.id;
   const steered = [];
-  execution.delegatedGoalExecutor.steer = async (_entry, message) => {
+  execution.currentDelegatedGoalExecutor().steer = async (_entry, message) => {
     steered.push(message);
   };
   await control({ action: "start", goal_id: id });
@@ -3142,7 +3198,7 @@ test(
         await new TaskwarriorGoalBackend(sessionId, goalBackendSettings()).loadIntent(),
         [],
       );
-      const executor = execution.delegatedGoalExecutor;
+      const executor = execution.currentDelegatedGoalExecutor();
       const realExecutionUnavailableReason = executor.executionUnavailableReason;
       executor.executionAvailable = (entry) => !entry || entry.id !== first.id;
       executor.executionUnavailableReason = (entry) =>
@@ -3185,7 +3241,7 @@ test(
       });
       assert.equal(snapshot.dialog, null);
       assert.deepEqual(calls, []);
-      execution.delegatedGoalExecutor.executionAvailable = () => true;
+      execution.currentDelegatedGoalExecutor().executionAvailable = () => true;
       snapshot = await request({
         action: "goals.start",
         expectedGoalId: first.id,
@@ -3262,7 +3318,7 @@ test(
         },
       };
       const observationEntered = deferred();
-      execution.delegatedGoalExecutor.observe = async () => {
+      execution.currentDelegatedGoalExecutor().observe = async () => {
         observationEntered.resolve();
         return {
           story: { version: 1, timeline: [], activity: [], questions: [question] },
@@ -3474,7 +3530,7 @@ test("a restarted parent settles a Goal start that never launched a child (#707)
   ]);
   const verified = [];
   const settled = workflowSettled(f.runtime.lifetime);
-  execution.delegatedGoalExecutor.findLaunch = async (candidate) => {
+  execution.currentDelegatedGoalExecutor().findLaunch = async (candidate) => {
     verified.push(candidate.id);
     return null;
   };
@@ -3617,8 +3673,8 @@ if (process.env.TASK_BINARY)
       summary: "Prepared source and verified its contents.",
     });
     let claim;
-    const original = execution.delegatedGoalExecutor.start;
-    execution.delegatedGoalExecutor.start = async (entry) => {
+    const original = execution.currentDelegatedGoalExecutor().start;
+    execution.currentDelegatedGoalExecutor().start = async (entry) => {
       claim = await backend.loadIntent();
       return original(entry);
     };

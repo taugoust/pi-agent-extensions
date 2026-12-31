@@ -266,6 +266,39 @@ test("confirmed adoption cleanup discards only records and read leases", () => {
   rejects(state, { type: "dead-record", record: records[0], owner: "dead" });
 });
 
+test("child cleanup never stops adopted jobs and stays inside the child", () => {
+  const child = (id: string, metadata = {}, status = "completed") =>
+    job(id, { childId: "child", ...metadata }, status, status === "completed" ? { status } : null);
+  const records = [
+    child("done"),
+    child("running", {}, "running"),
+    child("pane", { pane: {} }, "running"),
+    child("observed", { observed: {} }, "running"),
+  ];
+  const event = { type: "inventory", mode: "child", records, childId: "child" } as const;
+  rejects(session(), { type: "inventory", mode: "child", records });
+  rejects(session(), event, true);
+  rejects(session(), { ...event, records: [...records, job("other", { childId: "x" })] }, true);
+  const decision = requireCleanup(step(session(), { ...event, keepAdopted: true }));
+  assert.equal(decision.effect, "cancel-child");
+  assert.deepEqual(decision.ids, ["done", "running"]);
+  accepts(decision.state, { type: "child-record", record: records[0] }, "reap");
+  accepts(decision.state, { type: "child-record", record: records[1] }, "cancel-reap");
+  accepts(decision.state, { type: "child-record" }, "skip");
+  rejects(decision.state, { type: "child-record", record: records[2] }, true);
+  rejects(decision.state, { type: "child-record", record: job("done") }, true);
+  // Confirmed discard of a child's adopted records also stays inside the child.
+  const discard = requireCleanup(step(session(), { ...event, mode: "discard" }));
+  assert.deepEqual(discard.ids, ["pane", "observed"]);
+  const confirmed = accepts(
+    discard.state,
+    { type: "confirmed-discard", confirmed: true },
+    "discard-records",
+  );
+  accepts(confirmed, { type: "discard-record", record: records[2] }, "discard-record");
+  rejects(confirmed, { type: "discard-record", record: job("pane", { pane: {} }) }, true);
+});
+
 test("active cancellation excludes foreign, adopted and infrastructure jobs", () => {
   const running = job("active", {}, "running", null);
   const records = [

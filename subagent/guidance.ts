@@ -11,6 +11,8 @@ import { validInteractionInput, validInteractionAnswer } from "../shared/task-in
 import { takeOwnerLockAsync } from "./owner-lock.ts";
 import type { TaskInteractionInput, TaskInteractionAnswer } from "../shared/foreground-tasks.ts";
 import type { GoalQuestionActor } from "../shared/goal-question-history.ts";
+import { validateJobParams, type JobParams } from "../shared/background-job.ts";
+import { MAX_OUTPUT_BYTES, STREAM_TAIL_BYTES } from "../background-job/manager.ts";
 
 // Internal authenticated transport provenance. JSON/model answer fields remain unchanged.
 const ANSWERING_ACTOR = Symbol.for("pi-agent-extensions.guidance-answering-actor");
@@ -39,6 +41,8 @@ const scopeKeys = [
 const nonce = () => randomBytes(16).toString("hex");
 // Unix socket path capacities include a trailing NUL.
 const SOCKET_DIRECTORY_PREFIX = "pi-guidance-";
+/** Parent job request IDs each worker binding remembers to refuse replays. */
+const PARENT_JOB_REPLAY_WINDOW = 1024;
 const socketPathFor = (base: string) =>
   join(base, `${SOCKET_DIRECTORY_PREFIX}XXXXXX`, "owner.sock");
 /** Directories that may hold the socket, in order of preference. */
@@ -137,7 +141,14 @@ export function handleTarget(record: GuidanceRecord): GuidanceTarget {
   };
 }
 const owners = new Map<string, GuidanceBroker>();
+export type ParentJobHandler = (
+  scope: GuidanceScope,
+  callId: string,
+  params: JobParams,
+  signal: AbortSignal,
+) => Promise<unknown>;
 type RuntimeCallbacks = {
+  parentJob?: ParentJobHandler;
   notify: (record: GuidanceRecord) => void;
   upstream?: GuidanceUpstream;
   history?: GuidanceHistory;
@@ -292,7 +303,10 @@ export class GuidanceBroker {
   private file: string;
   private server?: Server;
   private socketDirectory?: string;
-  private bindings = new Map<string, { scope: GuidanceScope; runtime?: string }>();
+  private bindings = new Map<
+    string,
+    { scope: GuidanceScope; runtime?: string; jobs: Set<string> }
+  >();
   private waiters = new Map<string, { socket: Socket; abort: AbortController }>();
   private sockets = new Set<Socket>();
   private closed = false;
@@ -315,6 +329,7 @@ export class GuidanceBroker {
     private notify: (record: GuidanceRecord) => void = () => {},
     private upstream?: GuidanceUpstream,
     private history?: GuidanceHistory,
+    private parentJob?: ParentJobHandler,
   ) {
     const directory = privateDirectory(
       join(privateDirectory(root, true), fingerprint(ownerSessionId)),
@@ -460,6 +475,7 @@ export class GuidanceBroker {
     this.notify = callbacks.notify;
     this.upstream = callbacks.upstream;
     this.history = callbacks.history;
+    this.parentJob = callbacks.parentJob;
     this.releaseOwner = releaseOwner;
     this.getSubagentHandler = getSubagentHandler;
     this.active = true;
@@ -470,6 +486,7 @@ export class GuidanceBroker {
     this.releaseOwner();
     this.notify = () => {};
     this.history = undefined;
+    this.parentJob = undefined;
   }
   childScope(childId: string): GuidanceScope | undefined {
     return [...this.bindings.values()].find((binding) => binding.scope.childId === childId)?.scope;
@@ -500,7 +517,7 @@ export class GuidanceBroker {
             this.cancel(record.requestId, "Worker attempt replaced", "cancelled");
       }
     const token = randomBytes(32).toString("hex");
-    this.bindings.set(token, { scope });
+    this.bindings.set(token, { scope, jobs: new Set() });
     return { socket: join(this.socketDirectory!, "owner.sock"), token, scope };
   }
   /** Run a parent operation forwarded by another runtime of this session (#667). */
@@ -556,9 +573,33 @@ export class GuidanceBroker {
       throw new Error("Stale or foreign guidance owner/worker scope");
     text(frame.requestId, 128);
     text(frame.workerRuntimeEpoch, 128);
-    validateGuidanceInput(frame.input);
     if (binding.runtime && binding.runtime !== frame.workerRuntimeEpoch)
       throw new Error("Worker runtime replaced. New launch binding required");
+    if (frame.input?.kind === "parent-job") {
+      exact(frame.input, ["kind", "params"]);
+      validateJobParams(frame.input.params);
+      if (!this.parentJob) throw new Error("Parent jobs are unavailable");
+      if (binding.jobs.has(frame.requestId)) throw new Error("Parent job replay forbidden");
+      binding.jobs.add(frame.requestId);
+      // Retries arrive soon after the first attempt. Keep a recent window so a long-lived
+      // worker's binding stays bounded.
+      for (const old of binding.jobs) {
+        if (binding.jobs.size <= PARENT_JOB_REPLAY_WINDOW) break;
+        binding.jobs.delete(old);
+      }
+      binding.runtime = frame.workerRuntimeEpoch;
+      const abort = new AbortController();
+      socket.once("close", () => abort.abort());
+      const result = await this.parentJob(
+        binding.scope,
+        frame.requestId,
+        frame.input.params,
+        abort.signal,
+      );
+      socket.end(JSON.stringify({ result }) + "\n");
+      return;
+    }
+    validateGuidanceInput(frame.input);
     if (
       this.records.some((record) => record.requestId === frame.requestId) ||
       this.history?.hasRequest(frame.requestId)
@@ -955,14 +996,27 @@ function connectionError(error: NodeJS.ErrnoException): Error {
     );
   return error;
 }
+// One output reply carries a page and two stream tails. JSON writes each control byte as six.
+export const PARENT_JOB_REPLY_BYTES = 6 * (MAX_OUTPUT_BYTES + 2 * STREAM_TAIL_BYTES);
+type ParentJobInput = { kind: "parent-job"; params: JobParams };
+type WorkerCall<T> = [
+  binding: GuidanceBinding,
+  workerRuntimeEpoch: string,
+  input: T,
+  signal?: AbortSignal,
+  requestId?: string,
+];
+export function requestGuidance(...args: WorkerCall<GuidanceInput>): Promise<GuidanceAnswer>;
+export function requestGuidance(...args: WorkerCall<ParentJobInput>): Promise<any>;
 export function requestGuidance(
   binding: GuidanceBinding,
   workerRuntimeEpoch: string,
-  input: GuidanceInput,
+  input: GuidanceInput | ParentJobInput,
   signal?: AbortSignal,
   requestId = `guidance:${nonce()}`,
-): Promise<GuidanceAnswer> {
-  validateGuidanceInput(input);
+): Promise<any> {
+  if (input.kind === "parent-job") validateJobParams(input.params);
+  else validateGuidanceInput(input);
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(new Error("Guidance request cancelled"));
@@ -1012,7 +1066,7 @@ export function requestGuidance(
     socket.on("close", () => finish(new Error("Guidance owner unavailable. No answer replay")));
     socket.on("data", (chunk) => {
       data = Buffer.concat([data, chunk]);
-      if (data.length > 48 * 1024) {
+      if (data.length > (input.kind === "parent-job" ? PARENT_JOB_REPLY_BYTES : 48 * 1024)) {
         finish(new Error("Oversized guidance response"));
         return;
       }
@@ -1020,6 +1074,7 @@ export function requestGuidance(
       try {
         const result = JSON.parse(data.toString("utf8"));
         if (result.error) throw new Error(String(result.error));
+        if (input.kind === "parent-job") return finish(undefined, result.result);
         const answer = result.answer;
         if (input.kind === "guidance") {
           exact(answer, ["kind", "guidance"]);

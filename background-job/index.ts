@@ -30,6 +30,9 @@ import { sessionLifetime, type RuntimeLifetime } from "../shared/runtime-lifetim
 import { readNativeVerificationManifest } from "../shared/verification-worker.ts";
 import { verificationLaunchStep } from "./verification-launch-machine.mjs";
 import { Type } from "@sinclair/typebox";
+import { readBinding } from "../subagent/guidance-binding.ts";
+import { requestParentJob } from "../subagent/guidance-worker.ts";
+import { currentLocalSubagents } from "../shared/local-subagents.ts";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { getAgentDir } from "@mariozechner/pi-coding-agent";
 import { Text } from "@mariozechner/pi-tui";
@@ -324,6 +327,12 @@ export function supervisedLaunch(
   api: SupervisorAPI | undefined,
   cwd: string,
   toolCallId: string,
+  // A brokered child's job names the child, so its approvals take the child's scope.
+  actor: Record<string, unknown> = {
+    kind: "tool",
+    label: "Pi background_job",
+    tool_call_id: toolCallId,
+  },
 ): SupervisedLaunch {
   if (!api) throw new Error("The AgentSH supervisor API is unavailable. Refusing background start");
   // A child's requests carry its capability, and AgentSH keeps background lanes for the parent.
@@ -353,7 +362,7 @@ export function supervisedLaunch(
     sessionId: state.sessionId,
     authentication: helperAuthentication(api),
     cwd: api.toSupervisorPath(cwd, undefined, "execution-cwd"),
-    actor: { kind: "tool", label: "Pi background_job", tool_call_id: toolCallId },
+    actor,
     // Older supervisors only cancel, so the job can't be signalled without being killed.
     ...(support.signal === true ? { signal: true } : {}),
   };
@@ -812,6 +821,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
   };
 
   const claimJobDelivery = async (ctx: ExtensionContext, id: string) => {
+    if (startup.kind === "full" && isAgentSHChildProcess() && typeof readBinding() === "object")
+      return "send" as const;
     const service = await manager();
     return await service.store.claimDelivery(
       id,
@@ -820,6 +831,24 @@ export default function backgroundJob(pi: ExtensionAPI) {
     );
   };
   const quietState = installQuietState(pi, 1000, claimJobDelivery);
+  const consumeResult = (ctx: ExtensionContext, params: Params, response: any) => {
+    if (response?.details && params.action !== "yield") {
+      const detail = response.details as any;
+      const ended = (id: string) => {
+        quietState.consume(ctx, "job", id);
+        quietState.consume(ctx, "notification", `${id}:stall`);
+      };
+      if (detail.job_id && ["completed", "failed", "cancelled", "lost"].includes(detail.status))
+        ended(detail.job_id);
+      for (const item of detail.jobs ?? [])
+        if (["completed", "failed", "cancelled", "lost"].includes(item.status)) ended(item.job_id);
+      if (params.action === "events")
+        quietState.consume(ctx, "watch", params.watch_id!, detail.next_sequence);
+      if (params.action === "ack")
+        quietState.consume(ctx, "watch", params.watch_id!, params.through_sequence);
+      if (params.action === "unwatch") quietState.consume(ctx, "watch", params.watch_id!);
+    }
+  };
 
   const readonlyManager = async () => {
     if (managerPromise) return managerPromise;
@@ -881,9 +910,26 @@ export default function backgroundJob(pi: ExtensionAPI) {
     const message = completionMessage(record.result, output);
     // A stall notice still waiting for delivery is moot once the job has ended.
     quietState.consume(ctx, "notification", `${id}:stall`);
+    if (record.metadata.childId) {
+      const subagents = currentLocalSubagents();
+      if (
+        subagents &&
+        subagents.sessionId === record.metadata.sessionId &&
+        (await subagents.jobCompletion?.(record.metadata.childId, id, message))
+      )
+        await service.store.markNotified(id);
+      return;
+    }
     quietState.enqueue(
       ctx,
-      { kind: "job", id, state: record.status, completion: true, message },
+      {
+        kind: "job",
+        id,
+        state: record.status,
+        completion: true,
+        message,
+        displayName: preview(record.metadata.name || record.metadata.command, 80),
+      },
       async () => {
         await service.store.markNotified(id);
       },
@@ -1660,6 +1706,13 @@ export default function backgroundJob(pi: ExtensionAPI) {
       validateJobParams(params);
       const releaseOperation = reapReservation.enter();
       try {
+        const binding =
+          startup.kind === "full" && isAgentSHChildProcess() ? readBinding() : undefined;
+        if (typeof binding === "object") {
+          const response = await requestParentJob(binding, toolCallId, params, signal);
+          consumeResult(ctx, params, response);
+          return response;
+        }
         if (params.action === "cancel") {
           const id = requireJobId(params);
           let requested = false;
@@ -1689,7 +1742,12 @@ export default function backgroundJob(pi: ExtensionAPI) {
                       if (record.result) stopped = record;
                       // A late result belongs to the normal completion delivery path.
                       if (!deadline.aborted) {
-                        if (record.result) await service.store.markNotified(id);
+                        if (
+                          record.result &&
+                          (!record.metadata.childId ||
+                            record.metadata.childId === internal?.childId)
+                        )
+                          await service.store.markNotified(id);
                         if (["completed", "failed", "cancelled", "lost"].includes(record.status)) {
                           quietState.consume(ctx, "job", id);
                           quietState.consume(ctx, "notification", `${id}:stall`);
@@ -1768,6 +1826,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
         if (params.action === "start" && signal?.aborted)
           throw new Error("Background job start cancelled before launch");
         const owned = (record: JobRecord) => assertOwned(record, ownerSessionId, internal?.childId);
+        const acknowledges = (record: JobRecord) =>
+          !record.metadata.childId || record.metadata.childId === internal?.childId;
         // Supervised sessions read adopted and watched logs through AgentSH and approve adoption.
         const actor = internal?.childId
           ? {
@@ -1837,7 +1897,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
                 childId: internal?.childId,
                 placement: internal?.placement,
                 ...(mode === "supervised"
-                  ? { supervised: supervisedLaunch(supervisorAPI(), ctx.cwd, toolCallId) }
+                  ? { supervised: supervisedLaunch(supervisorAPI(), ctx.cwd, toolCallId, actor) }
                   : {}),
                 ...((rawParams as any)[INTERNAL_VERIFICATION_START] === true
                   ? { verification: true as const }
@@ -1921,7 +1981,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
               .slice(0, params.limit ?? 20);
             const present: JobRecord[] = [];
             for (const record of records) {
-              if (record.result) {
+              if (record.result && acknowledges(record)) {
                 const marked = await service.store.markNotified(record.metadata.id);
                 if (marked === undefined) continue;
               }
@@ -1969,7 +2029,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
                 ? preview(record.metadata.name, 80)
                 : preview(record.metadata.command, 80),
             );
-            if (record.result) await service.store.markNotified(record.metadata.id);
+            if (record.result && acknowledges(record))
+              await service.store.markNotified(record.metadata.id);
             const streams = await service.streamOutput(record.metadata.id);
             response = toolResult(
               recordTextWithNotes(service.store, record),
@@ -1988,12 +2049,14 @@ export default function backgroundJob(pi: ExtensionAPI) {
             reapedJobNames.set(id, renderedJobName);
             const snapshot = await service.output(id, {
               actor,
+              notify: acknowledges(record),
               lines: params.lines,
               from: params.from,
               match: params.match,
             });
             const finalRecord = await service.get(id);
-            if (finalRecord.result) await service.store.markNotified(id);
+            if (finalRecord.result && acknowledges(finalRecord))
+              await service.store.markNotified(id);
             const streams = await service.streamOutput(finalRecord.metadata.id);
             response = toolResult(
               `${recordLine(finalRecord)}\n${outputText(snapshot, params)}`,
@@ -2054,6 +2117,18 @@ export default function backgroundJob(pi: ExtensionAPI) {
                 ? preview(record.metadata.name, 80)
                 : preview(record.metadata.command, 80);
               reapedJobNames.set(id, renderedJobName);
+              if (record.metadata.childId && !internal) {
+                try {
+                  await deliverTerminal(
+                    ctx,
+                    service,
+                    record.result ? record : await service.cancel(id),
+                  );
+                } catch (error) {
+                  if (!(error instanceof BackgroundJobNotFoundError)) throw error;
+                  // Reap stays unconditional. An own not-found observation clears a missed wake.
+                }
+              }
               await service.reap(id, ownerSessionId);
               quietState.consume(ctx, "job", id);
               response = toolResult("Job reaped", {
@@ -2084,23 +2159,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
             break;
           }
         }
-        if (response?.details && params.action !== "yield") {
-          const detail = response.details as any;
-          const ended = (id: string) => {
-            quietState.consume(ctx, "job", id);
-            quietState.consume(ctx, "notification", `${id}:stall`);
-          };
-          if (detail.job_id && ["completed", "failed", "cancelled", "lost"].includes(detail.status))
-            ended(detail.job_id);
-          for (const item of detail.jobs ?? [])
-            if (["completed", "failed", "cancelled", "lost"].includes(item.status))
-              ended(item.job_id);
-          if (params.action === "events")
-            quietState.consume(ctx, "watch", params.watch_id!, detail.next_sequence);
-          if (params.action === "ack")
-            quietState.consume(ctx, "watch", params.watch_id!, params.through_sequence);
-          if (params.action === "unwatch") quietState.consume(ctx, "watch", params.watch_id!);
-        }
+        consumeResult(ctx, params, response);
         if (!["watch", "watches", "events", "ack", "unwatch"].includes(params.action)) {
           const detail = response?.details as any;
           await updateStatus(
@@ -2113,6 +2172,12 @@ export default function backgroundJob(pi: ExtensionAPI) {
         }
         return response!;
       } catch (error) {
+        if (error instanceof BackgroundJobNotFoundError)
+          return toolResult(
+            error.message,
+            { action: params.action, job_id: params.job_id, error_code: error.code },
+            true,
+          );
         if (!(error instanceof AgentSHApprovalDeniedError)) throw error;
         return {
           content: [{ type: "text", text: error.message }],

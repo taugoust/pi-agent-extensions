@@ -37,6 +37,7 @@ sources=(
   shared/runtime-lifetime.test.ts
   shared/verification-worker.test.ts
   subagent/readonly-job-ancestry.test.ts
+  subagent/tui-worker-server.ts
 )
 background_tests=(
   execution-machine.test.mjs verification-launch-machine.test.mjs execution-adoption.test.mjs
@@ -154,6 +155,7 @@ for packageName in @sinclair/typebox @mariozechner/pi-coding-agent @mariozechner
 EOF
 done
 cp "$FIXTURES/typebox.mjs" "$outdir/node_modules/@sinclair/typebox/index.js"
+ln -s ../@sinclair/typebox "$outdir/node_modules/@earendil-works/pi-ai"
 cp "$FIXTURES/coding-agent.mjs" "$outdir/node_modules/@mariozechner/pi-coding-agent/index.js"
 cp "$FIXTURES/tui.mjs" "$outdir/node_modules/@mariozechner/pi-tui/index.js"
 node --test "$outdir/background-job/platform.test.js"

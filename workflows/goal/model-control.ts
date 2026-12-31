@@ -46,6 +46,8 @@ import { manageSavedGoal } from "../saved-goal-tool-control.ts";
 import type { ActiveGoal } from "../../shared/goal-state.ts";
 import { currentGoalQuestionHistory } from "../../shared/goal-question-journal.ts";
 import { delegatedChildGoal } from "../delegated-child.ts";
+import { currentDelegatedGoalExecutor } from "../goal-execution.ts";
+import { piAutoCoordinatorEnabled } from "./experimental-settings.ts";
 
 const DESCRIPTION = [
   "Manage the current goal, or with scope saved, the saved goals of this session.",
@@ -256,6 +258,17 @@ function savedGoalPresentation(action: GoalManageAction, result: any) {
 function savedGoalOutput(action: string, result: any): string {
   if (action === "start" || action === "resume")
     return JSON.stringify({ ...result, message: COORDINATOR_OWNS_WORK });
+  const piAuto = result?.goal?.child?.backend === "pi-auto";
+  const draftId = result?.goal?.piAuto?.draftId;
+  if (action === "pause" && piAuto && typeof draftId === "string")
+    return JSON.stringify({ ...result, message: piAutoLandingSteps(draftId) });
+  if (action === "pr" && piAuto)
+    return JSON.stringify({
+      ...result,
+      message:
+        "Pi follows the PR and completes the Goal once it merged with green CI. " +
+        "Don't resume it.",
+    });
   if (action !== "create") return JSON.stringify(result);
   const goalId = result.goal.id;
   const message =
@@ -264,9 +277,59 @@ function savedGoalOutput(action: string, result: any): string {
   return JSON.stringify({ ...result, message });
 }
 
+/** The owner's next steps after Pause sealed a Pi Auto Draft. */
+function piAutoLandingSteps(draftId: string) {
+  return (
+    `Goal paused. Its Draft ${draftId} is sealed. If its coordinator asked to publish, land ` +
+    `it now. Run subagent with mode:"draft", draft_id:"${draftId}" and action:"review", then ` +
+    'action:"apply", then action:"publish". Publish pushes from this host and opens the PR, so ' +
+    "the coordinator's checkout needs no remote. Then register the PR with goal_manage " +
+    'action:"pr".'
+  );
+}
+
+export const PI_AUTO_SAVED_GOAL_GUIDELINE =
+  "When the user asks to start a Goal, or for work that ends in a PR, create a saved Goal with " +
+  "goal_manage scope saved, then start it. It runs as a Pi Auto Goal with its own workers. " +
+  "Don't do that work yourself in this checkout. Its coordinator can't push, so you land its " +
+  "work as the owner when it asks, without a new user instruction. Pause the Goal, run subagent " +
+  'with mode:"draft" and its draft_id for review, apply and publish, register the PR with ' +
+  'goal_manage action:"pr". Pi then follows the PR and completes the Goal.';
+export const PI_AUTO_CURRENT_GOAL_BLOCK =
+  "Goals here are saved Pi Auto Goals. Create it with goal_manage scope saved, action create, " +
+  "then start it. update_progress create is off while the Pi Auto default is on.";
+export const PI_AUTO_PROGRESS_GUIDELINE =
+  "Don't use update_progress create for a Goal or a PR request. Save it with goal_manage " +
+  "scope saved instead.";
+
 /** Current-scope controls share the single runtime record; saved-scope controls
  * dispatch to the authenticated parent's independent Goal registry. */
 export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
+  pi.on("before_agent_start", (event) => {
+    if (
+      !currentDelegatedGoalExecutor()?.hasLocalAuthenticatedFullBridge?.() ||
+      !piAutoCoordinatorEnabled(runtime.settings.experimental)
+    )
+      return;
+    // update_progress create is listed first and otherwise wins for "start a Goal".
+    const guidelines = event.systemPromptOptions.toolGuidelines;
+    guidelines.update_progress?.push(PI_AUTO_PROGRESS_GUIDELINE);
+    guidelines.goal_manage?.push(PI_AUTO_SAVED_GOAL_GUIDELINE);
+  });
+  // Guidelines alone lost to update_progress create in half of the live runs. In Main,
+  // a new Goal under the Pi Auto default is a saved Goal; workers keep their own tasks.
+  pi.on("tool_call", (event) => {
+    if (
+      event.toolName !== "update_progress" ||
+      (event.input as { action?: unknown } | undefined)?.action !== "create" ||
+      process.env.PI_TUI_WORKER_MANIFEST ||
+      process.env.PI_SUBAGENT_ID ||
+      !currentDelegatedGoalExecutor()?.hasLocalAuthenticatedFullBridge?.() ||
+      !piAutoCoordinatorEnabled(runtime.settings.experimental)
+    )
+      return;
+    return { block: true, reason: PI_AUTO_CURRENT_GOAL_BLOCK };
+  });
   /** Reject fields that don't belong to a current-goal action. */
   function checkCurrentFields(params: Params) {
     const savedOnly =

@@ -1,4 +1,4 @@
-import { localSubagents } from "../../shared/local-subagents.ts";
+import { currentLocalSubagents } from "../../shared/local-subagents.ts";
 import { step as lifecycleStep } from "../../shared/goal-lifecycle-machine.ts";
 import type {
   CompletionQueryEvent,
@@ -33,7 +33,7 @@ export async function goalCompletionWorkerRejection(ctx: any): Promise<string | 
     dedicatedGoalChild: process.env.PI_DEDICATED_GOAL_CHILD,
   });
   if (gateMode.type !== "worker_gate_mode_result" || !gateMode.inspectWorkers) return;
-  const controller = localSubagents;
+  const controller = currentLocalSubagents();
   const sessionId = ctx.sessionManager.getSessionId();
   if (!controller || controller.sessionId !== sessionId)
     return "Goal completion rejected. Delegated worker inventory is unavailable.";

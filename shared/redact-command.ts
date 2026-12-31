@@ -24,8 +24,11 @@ const RULES: Array<[RegExp, string]> = [
   [/(^|\s)-p(?=\S)\S+/g, "$1-p***"],
   // NAME_TOKEN=value environment assignments and key=value pairs
   [new RegExp(`(^|[\\s"'])(${SECRET_NAME})=\\S+`, "gi"), "$1$2=***"],
-  // Authorization headers and well-known token formats
-  [/\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 ***"],
+  // Authorization headers, credential query values and well-known token formats
+  [/\b((?:proxy-)?authorization|cookie)\s*:\s*[^\r\n"']+/gi, "$1: ***"],
+  [/([?&](?:access_token|token|key|auth|signature|sig)=)[^&#\s"']+/gi, "$1***"],
+  [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, "$1 ***"],
+  [/\b(token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 ***"],
   [new RegExp(String.raw`\b(?:${TOKEN_FORMATS.join("|")})\b`, "g"), "***"],
 ];
 

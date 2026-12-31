@@ -76,7 +76,8 @@ import {
 
 const MAX_COMMAND_BYTES = 32 * 1024;
 const MAX_ENVIRONMENT_BYTES = 1024 * 1024;
-const MAX_OUTPUT_BYTES = 50 * 1024;
+export const MAX_OUTPUT_BYTES = 50 * 1024;
+export const STREAM_TAIL_BYTES = 16 * 1024;
 const MAX_OUTPUT_LINES = 2000;
 const MAX_RUNNING = 64;
 const MAX_RUNNING_PER_CWD = 32;
@@ -1931,7 +1932,7 @@ export class BackgroundJobManager {
             const current = await file.stat();
             if (!current.isFile() || current.size > 1024 * 1024)
               return { available: false as const, text: "" };
-            const limit = 16 * 1024,
+            const limit = STREAM_TAIL_BYTES,
               offset = Math.max(0, current.size - limit);
             const buffer = Buffer.alloc(Math.min(current.size, limit));
             const { bytesRead } = await file.read(buffer, 0, buffer.length, offset);
@@ -1970,6 +1971,7 @@ export class BackgroundJobManager {
     id: string,
     options: {
       actor?: Record<string, unknown>;
+      notify?: boolean;
       lines?: number;
       from?: "start" | "end";
       match?: string;
@@ -1977,7 +1979,13 @@ export class BackgroundJobManager {
   ): Promise<OutputSnapshot> {
     return await this.store.withJobLock(id, async () => {
       try {
-        return await this.readOutput(id, true, undefined, options.actor, options);
+        return await this.readOutput(
+          id,
+          options.notify !== false,
+          undefined,
+          options.actor,
+          options,
+        );
       } catch (error) {
         return await this.rethrowUnlessGone(id, error);
       }
@@ -2462,6 +2470,83 @@ export class BackgroundJobManager {
         }
       }
       await this.cancelDeadSessionLocked(sessionId);
+    });
+  }
+
+  /**
+   * Cancel and reap one child's brokered jobs in its parent's session. The caller must first
+   * prove the child gone. Adopted panes and processes are never stopped. Their records stay
+   * with keepAdopted, go only after a human confirms with confirm, and otherwise refuse cleanup.
+   */
+  async cleanupChildJobs(
+    sessionId: string,
+    childId: string,
+    options: {
+      keepAdopted?: boolean;
+      confirm?: (records: Array<{ id: string; kind: "pane" | "observed" }>) => Promise<boolean>;
+    } = {},
+  ): Promise<void> {
+    const inventory = async () =>
+      (await this.sessionInventory(sessionId)).filter(
+        (record) => record.metadata.childId === childId,
+      );
+    await this.store.withSessionLock(sessionId, async () => {
+      if (options.confirm) {
+        const records = await inventory();
+        const decision = requireCleanup(
+          cleanupStep(cleanupInitial("session", sessionId), {
+            type: "inventory",
+            mode: "discard",
+            records,
+            childId,
+          }),
+        );
+        if (decision.ids.length) {
+          const adopted = records.filter((record) => decision.ids.includes(record.metadata.id));
+          const confirmed = requireCleanup(
+            cleanupStep(decision.state, {
+              type: "confirmed-discard",
+              confirmed: await options.confirm(
+                adopted.map((record) => ({
+                  id: record.metadata.id,
+                  kind: record.metadata.pane ? ("pane" as const) : ("observed" as const),
+                })),
+              ),
+            }),
+          );
+          for (const record of adopted)
+            await this.store.withJobLock(record.metadata.id, async () => {
+              const current = await this.sessionRecord(record.metadata.id, sessionId);
+              const discard = requireCleanup(
+                cleanupStep(confirmed.state, { type: "discard-record", record: current }),
+              );
+              if (discard.effect === "skip") return;
+              if (discard.effect === "end-lease-discard-record")
+                await this.endReadLease(current!.metadata.id);
+              await this.removeRecord(current!);
+            });
+        }
+      }
+      const decision = requireCleanup(
+        cleanupStep(cleanupInitial("session", sessionId), {
+          type: "inventory",
+          mode: "child",
+          records: await inventory(),
+          childId,
+          keepAdopted: options.keepAdopted,
+        }),
+      );
+      for (const id of decision.ids) {
+        const effect = await this.store.withJobLock(id, async () => {
+          const current = await this.sessionRecord(id, sessionId);
+          const step = requireCleanup(
+            cleanupStep(decision.state, { type: "child-record", record: current }),
+          );
+          if (step.effect === "cancel-reap") await this.cancel(id);
+          return step.effect;
+        });
+        if (effect !== "skip") await this.reap(id, sessionId);
+      }
     });
   }
 

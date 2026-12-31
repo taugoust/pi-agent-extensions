@@ -40,9 +40,9 @@ import {
 // Requests that go to the user without a model call.
 // ---------------------------------------------------------------------------
 
-/** Approval kinds and harness rules that always remain human-only. */
+/** Approval kinds that always remain human-only. */
 const NEVER_AUTO_KINDS = new Set(["policy_overlay", "skillcheck", "package"]);
-const NEVER_AUTO_RULES = new Set(["approve-restricted-draft-landing", "approve-draft-publication"]);
+const DRAFT_RULES = new Set(["approve-restricted-draft-landing", "approve-draft-publication"]);
 
 /** Kinds the classifier may judge. Anything else goes to the user. */
 const CLASSIFIABLE_KINDS = new Set([
@@ -97,15 +97,27 @@ function originOf(approval: ApprovalRequest): ApprovalOrigin | undefined {
   return origin && typeof origin === "object" && !Array.isArray(origin) ? origin : undefined;
 }
 
+function approvalValues(value: unknown): string {
+  if (typeof value === "string") return value;
+  return value && typeof value === "object"
+    ? Object.values(value).map(approvalValues).join(" ")
+    : "";
+}
+
 /** Why a request must go to the user without a model call, if it must. */
 export function neverAutoReason(approval: ApprovalRequest): string | undefined {
   const kind = (approval.kind || "").trim().toLowerCase();
   const rule = (approval.rule || "").trim();
   if (rule.toLowerCase().startsWith("base-")) return `base policy rule ${rule}`;
-  if (NEVER_AUTO_RULES.has(rule.toLowerCase()))
-    return `harness-level approval rule ${rule} goes to the user`;
+  const draft = DRAFT_RULES.has(rule.toLowerCase());
+  if (draft) {
+    const subject = approvalValues([approval.target, approval.fields, approval.origin?.args]);
+    if (redactCommandLine(subject) !== subject)
+      return "credential-bearing Draft requests go to the user";
+  }
   if (NEVER_AUTO_KINDS.has(kind)) return `${kind} approvals go to the user`;
-  if (!CLASSIFIABLE_KINDS.has(kind)) return `unsupported approval kind ${kind || "(none)"}`;
+  if (!CLASSIFIABLE_KINDS.has(kind) && !(draft && kind === "approval"))
+    return `unsupported approval kind ${kind || "(none)"}`;
 
   return undefined;
 }

@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { TuiNativeManager } from "./tui-native.ts";
 import { TuiWorkerTmux } from "./tui-worker-tmux.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
+import { TuiWorkerServer } from "./tui-worker-server.ts";
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "native-queue-"));
@@ -99,6 +100,71 @@ function fixture() {
     },
   };
 }
+
+test("parent job identity uses the exact native child and its physical checkout", async () => {
+  const f = fixture();
+  try {
+    const started = await f.start();
+    await f.manager.refresh(f.owner);
+    const c = f.manager.groups.get(started.details.job_id).children[0];
+    const store = new TuiWorkerStore(c.directory);
+    const m = {
+      ...store.readManifest(),
+      launchMode: "agentsh-child" as const,
+      panePid: 123,
+      paneProcessToken: "123:456",
+    };
+    const scope = { ...m, ownerRuntimeEpoch: "runtime" };
+    assert.throws(() => f.manager.parentJobIdentity(scope));
+    store.writeManifest(m);
+    assert.deepEqual(f.manager.parentJobIdentity(scope), {
+      sessionId: f.owner,
+      childId: m.childId,
+      cwd: f.root,
+      // The background-job placement check compares shared/process-identity tokens.
+      placement: { ...m.placement, panePid: 123, paneStartToken: "linux-proc:456" },
+    });
+    const offered: string[] = [];
+    const worker = new TuiWorkerServer(store, {
+      isIdle: () => true,
+      send(_message, _mode, _source, jobId) {
+        offered.push(jobId!);
+      },
+      abort() {},
+      shutdown() {},
+    });
+    try {
+      await worker.start();
+      const jobId = `job-${"f".repeat(24)}`;
+      assert.equal(await f.manager.jobCompletion(f.owner, m.childId, jobId, "Finished"), true);
+      assert.deepEqual(offered, [jobId]);
+    } finally {
+      await worker.close();
+    }
+    for (const change of [
+      { childId: "foreign" },
+      { ownerSessionId: "foreign" },
+      { workerEpoch: "replaced" },
+      { attempt: 2 },
+    ])
+      assert.throws(() => f.manager.parentJobIdentity({ ...scope, ...change }));
+    const hc = {
+      backend: "hc",
+      socketPath: "/tmp/hc.sock",
+      paneId: "p1",
+      ownershipNonce: "a".repeat(64),
+      windowId: "w1",
+      herdr: { socketPath: "/tmp/herdr.sock", workspaceId: "ws1", paneId: "hp1" },
+    };
+    store.writeManifest({ ...m, execution: "hc", placement: hc } as any);
+    assert.deepEqual(f.manager.parentJobIdentity(scope).placement, hc);
+    store.writeManifest({ ...m, activityCwd: tmpdir() });
+    c.activityCwd = tmpdir();
+    assert.throws(() => f.manager.parentJobIdentity(scope));
+  } finally {
+    await f.close();
+  }
+});
 
 test(
   "unrelated reap and status complete during allocation (#988)",
@@ -226,6 +292,89 @@ test("single, parallel, chain and Goal launches return IDs before allocation", a
     } finally {
       await f.close();
     }
+  }
+});
+
+test("a Pi Auto Goal waits out its launch's readiness before its Goal starts", async (t) => {
+  const f = fixture();
+  const ready = Promise.withResolvers<void>();
+  const waiting = Promise.withResolvers<void>();
+  try {
+    // The launch holds its group's refresh until the worker is ready. A Pi Auto controller
+    // boots its MicroVM first, which takes minutes.
+    f.manager.tmux.waitReady = async () => {
+      waiting.resolve();
+      await ready.promise;
+    };
+    const result = await f.manager.launchGoal(
+      f.owner,
+      f.root,
+      { task: "Task", worktree: false },
+      {
+        entryId: "11111111-1111-1111-1111-111111111111",
+        policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+        goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+      },
+    );
+    await waiting.promise;
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const native = f.manager.awaitGoalReady(f.owner, result);
+    const piAuto = f.manager.awaitGoalReady(f.owner, { ...result, backend: "pi-auto" });
+    let piAutoSettled = false;
+    piAuto.then(
+      () => (piAutoSettled = true),
+      () => (piAutoSettled = true),
+    );
+    t.mock.timers.tick(5 * 60_000);
+    // A native worker that isn't ready within the refresh bound is reported.
+    await assert.rejects(native);
+    assert.equal(piAutoSettled, false);
+    t.mock.timers.reset();
+    ready.resolve();
+    await piAuto;
+  } finally {
+    t.mock.timers.reset();
+    ready.resolve();
+    await f.close();
+  }
+});
+
+test("a Pi Auto Goal whose VM never becomes ready fails closed after its bound", async (t) => {
+  const f = fixture();
+  const waiting = Promise.withResolvers<void>();
+  const never = Promise.withResolvers<void>();
+  try {
+    f.manager.tmux.waitReady = async () => {
+      waiting.resolve();
+      await never.promise;
+    };
+    const result = await f.manager.launchGoal(
+      f.owner,
+      f.root,
+      { task: "Task", worktree: false },
+      {
+        entryId: "11111111-1111-1111-1111-111111111111",
+        policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+        goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+      },
+    );
+    await waiting.promise;
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let settled = false;
+    const piAuto = f.manager.awaitGoalReady(f.owner, { ...result, backend: "pi-auto" });
+    piAuto.then(
+      () => (settled = true),
+      () => (settled = true),
+    );
+    t.mock.timers.tick(11 * 60_000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(settled, false);
+    t.mock.timers.tick(60_000 + 1);
+    await assert.rejects(piAuto);
+  } finally {
+    t.mock.timers.reset();
+    never.resolve();
+    await f.close();
   }
 });
 

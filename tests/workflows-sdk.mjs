@@ -480,7 +480,7 @@ test(
     const f = await fixture();
     const previousAgentDir = process.env.PI_CODING_AGENT_DIR,
       previousState = process.env.PI_TUI_WORKER_STATE_ROOT;
-    const previousExecutor = execution.delegatedGoalExecutor;
+    const previousExecutor = execution.currentDelegatedGoalExecutor();
     let releaseExecutor;
     process.env.PI_CODING_AGENT_DIR = join(f.root, "agent");
     // Worker control sockets must fit the Unix socket path limit, so keep this root short.
