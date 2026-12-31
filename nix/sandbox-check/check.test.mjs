@@ -203,6 +203,7 @@ async function applyToolResultHandlers(pi, toolName, result, ctx, input = {}) {
     input,
     content: result.content,
     details: result.details,
+    structuredContent: result.structuredContent,
     isError: result.isError === true,
   };
   const handlers = pi.handlers.get("tool_result") ?? [];
@@ -1033,6 +1034,39 @@ process.stdin.on("end", () => {
       "inactive supervisor state semantics are incorrect",
     );
     await shutdownSession(pi);
+  });
+
+  await check("output results are masked before the journal and model receive them", async () => {
+    clearAgentSHEnv();
+    const { registerKnownSecretValues } = await import(
+      pathToFileURL(path.join(compiledRoot, "shared/redact-command.js")).href
+    );
+    const secret = "tool/+credential=123";
+    registerKnownSecretValues([secret]);
+    const pi = createPi();
+    sandboxExtension(pi);
+    const image = { type: "image", data: "unchanged", mimeType: "image/png" };
+    for (const name of ["bash", "read", "background_job", "fetch"])
+      for (const text of [secret, "visible"]) {
+        const result = await applyToolResultHandlers(
+          pi,
+          name,
+          {
+            content: [{ type: "text", text }, image],
+            isError: true,
+            details: { nested: [secret], argv: ["--password", "unregistered-value"] },
+            structuredContent: { value: encodeURIComponent(secret) },
+          },
+          createContext(),
+        );
+        deepStrictEqual(result.content, [
+          { type: "text", text: text === secret ? "***" : text },
+          image,
+        ]);
+        deepStrictEqual(result.details, { nested: ["***"], argv: ["--password", "***"] });
+        deepStrictEqual(result.structuredContent, { value: "***" });
+        deepStrictEqual([result.isError, result.content[1] === image], [true, true]);
+      }
   });
 
   // A trusted full-mode signal without a usable transport must still
