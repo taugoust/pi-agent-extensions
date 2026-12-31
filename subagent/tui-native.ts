@@ -982,10 +982,13 @@ function unfinishedWorktree(c: Child): boolean {
 }
 export class TuiNativeManager {
   readonly root: string;
-  /** Called when the read-only inventory changes: a group save or removal, or a worker's
-   * authenticated status starting or stopping to answer. */
+  /** Called when the read-only inventory changes: a group save or removal, a worker's
+   * authenticated status starting or stopping to answer, or its transcript becoming readable. */
   onInventoryChange?: () => void;
   private answering = new WeakSet<Child>();
+  private transcriptReady = new WeakSet<Child>();
+  /** Children whose unreadable transcript was already reported, so it is reported once. */
+  private unreadableTranscripts = new WeakSet<Child>();
   readonly tmux = new TuiWorkerTmux();
   private piAutoBackend?: PiAutoGoalBackend<Child, Group>;
   /** Pi Auto Goal status, cleanup and recovery checks. */
@@ -4172,6 +4175,33 @@ export class TuiNativeManager {
       }
     }
   }
+  /** Marks a child's transcript ready once its session file validates, and reports it once. */
+  private observeTranscripts(g: Group): void {
+    for (const c of g.children.filter((c) => active(c) && !this.transcriptReady.has(c))) {
+      try {
+        validateRetainedConversationFile(join(c.directory, "session.jsonl"));
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT") continue;
+        // Validator refusals carry no errno code. ELOOP is a symlink refused by O_NOFOLLOW.
+        // Any other errno is an unexpected filesystem failure and still propagates.
+        if (code !== undefined && code !== "ELOOP") throw error;
+        this.reportUnreadableTranscript(g, c, error);
+        continue;
+      }
+      this.transcriptReady.add(c);
+      this.onInventoryChange?.();
+    }
+  }
+  /** The child stays not ready. A refused transcript must not reject the whole group refresh. */
+  private reportUnreadableTranscript(g: Group, c: Child, error: unknown): void {
+    if (this.unreadableTranscripts.has(c)) return;
+    this.unreadableTranscripts.add(c);
+    const cause = error instanceof Error ? error.message : String(error);
+    this.reportTerminalFailure?.(
+      `Transcript for ${g.id}/${c.childId} is not readable. ${cause} The child stays not ready.`,
+    );
+  }
   private recordObservationError(c: Child, error?: string): void {
     const code = this.goalPromptCompactionBlockCode(c);
     // This native-generated delivery gate survives refresh and Main restart.
@@ -5654,6 +5684,7 @@ export class TuiNativeManager {
         await this.exitFinishedWorker(g, c);
     if (this.schedulesLaunches(g)) await this.scheduleGroup(owner, g);
     for (const c of g.children) this.notifyTerminal(g, c);
+    this.observeTranscripts(g);
     this.save(g);
     if (
       !g.children.some((c) => this.autoReapRefused(c)) &&
@@ -8326,9 +8357,6 @@ export class TuiNativeManager {
       } catch {
         /* Status identity remains useful without a trusted transcript. */
       }
-      const state = new TuiWorkerStore(child.directory).readState();
-      if (state.active !== active(child) && !["pending", "launching"].includes(child.state))
-        throw new Error("Active session state identity is inconsistent");
       const status = active(child)
         ? "running"
         : child.state === "failed"
