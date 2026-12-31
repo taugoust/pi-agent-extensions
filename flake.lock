@@ -118,11 +118,11 @@
     },
     "nixpkgs-pi": {
       "locked": {
-        "lastModified": 1797258533,
-        "narHash": "sha256-X96hC5NjPQKePosQhiVwvp2s9aC1MUTB3xOy8WMjuuA=",
+        "lastModified": 1798020386,
+        "narHash": "sha256-p4Z98xJLoFZFvyzSI1DfHgmtwPYdmczrUfgcAbQIVfA=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "10f78abe784dca91afa9e9c95f450b2d01c9c81a",
+        "rev": "813c3faf9168eb711e7e5ce05f12caead39de365",
         "type": "github"
       },
       "original": {
@@ -135,11 +135,11 @@
     "pi-claude-bridge": {
       "flake": false,
       "locked": {
-        "lastModified": 1796836445,
-        "narHash": "sha256-PtyAv+KSbL4ruNv0q1mEo0FkwCpPeutc+ocAudcduRY=",
+        "lastModified": 1797953911,
+        "narHash": "sha256-YApZGZhyrk3KciaXIlUHOINyz0E+0XcSIUXqyQJTOoQ=",
         "owner": "elidickinson",
         "repo": "pi-claude-bridge",
-        "rev": "a9a9b3a7a6dad7c7bb5603fa78c8484f0a2508a3",
+        "rev": "d4d0d217deea0c602a674206e42d660f0071c277",
         "type": "github"
       },
       "original": {
