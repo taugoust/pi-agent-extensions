@@ -201,8 +201,12 @@ export class SystemdBackend implements JobProcessBackend {
         this.terminal.paneRootContainer(viewerServer, target),
       );
       if (targetSession.code === 0 && targetSession.value) {
+        // The caller's window had no room. Name the new window after the job, not "sh".
         result = await terminalResult(
-          this.terminal.createContainer(viewerServer, targetSession.value, launch),
+          this.terminal.createContainer(viewerServer, targetSession.value, {
+            ...launch,
+            name: `job-${id.slice(4, 12)}`,
+          }),
         );
       }
     }
