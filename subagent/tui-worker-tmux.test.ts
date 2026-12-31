@@ -39,6 +39,7 @@ import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { TuiNativeManager } from "./tui-native.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import { JobStore } from "../background-job/store.ts";
+import { BackgroundJobManager } from "../background-job/manager.ts";
 import {
   readRetainedConversation,
   validateRetainedConversationFile,
@@ -1707,5 +1708,30 @@ test("workers launch with the installed agent directory's bundle entry", async (
     assert.equal(workerExtensionPath(agentDir), deployed);
   } finally {
     await rm(agentDir, { recursive: true, force: true });
+  }
+});
+
+test("brokered job cleanup refuses a malformed owned record instead of skipping it", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-brokered-cleanup-"));
+  try {
+    const store = new JobStore(join(root, "jobs"), join(root, "run"));
+    await store.initialize();
+    const id = `job-${"c".repeat(24)}`;
+    await mkdir(store.ownerDirectory("parent-session"), { mode: 0o700 });
+    await writeFile(join(store.ownerDirectory("parent-session"), id), "");
+    await mkdir(store.jobDir(id), { mode: 0o700 });
+    await writeFile(store.path(id, "metadata.json"), "{ not json", { mode: 0o600 });
+    const service = new BackgroundJobManager(store, {} as any);
+    const backend = new TuiWorkerTmux("tmux", terminalFixture({}));
+    (backend as any).jobManager = async () => service;
+    await assert.rejects(
+      backend.cleanupBrokeredJobs({
+        ownerSessionId: "parent-session",
+        childId: "child-1",
+        launchMode: "agentsh-child",
+      }),
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });
