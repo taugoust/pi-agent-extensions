@@ -7390,31 +7390,73 @@ process.stdin.on("end", () => {
     await server.close();
   });
 
-  // A stale approval-not-found response is treated as externally resolved, not as task failure.
-  await check("stale approval-not-found is externally resolved", async () => {
-    clearAgentSHEnv();
-    const server = await withApprovalServer(async (request) => {
-      if (request.op === "list")
-        return {
-          ok: true,
-          approvals: [{ id: "stale-1", kind: "network", target: "stale.example:443" }],
-        };
-      if (request.op === "resolve") return { ok: false, error: "approval not found for session" };
-      return { ok: false, error: "unknown op" };
-    });
-    setAgentSHEnv(server.socketPath);
-    const pi = createPi();
-    sandbox(pi);
-    const ctx = createContext();
-    await startSession(pi, ctx);
-    await waitFor(
-      () => ctx.notifications.length > 0,
-      "stale approval notification was not delivered",
-    );
-    assert(ctx.notifications.every(({ level }) => level === "info"));
-
-    await shutdownSession(pi);
-    await server.close();
+  await check("approval completion notices stay compact", async () => {
+    for (const mode of ["human", "missing", "approve", "ask"]) {
+      clearAgentSHEnv();
+      const automatic = mode === "approve" || mode === "ask";
+      process.env.PI_AGENTSH_AUTO_APPROVALS = automatic ? "1" : "0";
+      const marker = randomUUID();
+      let resolutions = 0;
+      const server = await withApprovalServer(async (request) => {
+        if (request.op === "list")
+          return {
+            ok: true,
+            approvals: [
+              {
+                id: "notice-1",
+                kind: "network",
+                target: "/nix/store/pkg/bin/tool\narg",
+                fields: automatic
+                  ? {
+                      draft_session_id: "session-00000000-0000-0000-0000-000000000001",
+                      guest_kind: "network",
+                      subagent_request: "lane-1",
+                    }
+                  : undefined,
+              },
+            ],
+          };
+        if (request.op === "resolve") {
+          resolutions++;
+          return mode === "missing"
+            ? { ok: false, error: "approval not found for session" }
+            : { ok: true };
+        }
+        return { ok: false, error: "unknown op" };
+      });
+      setAgentSHEnv(server.socketPath);
+      const pi = createPi();
+      sandbox(pi);
+      const ctx = createContext({ choices: ["Allow once"] });
+      ctx.modelRegistry.streamSimple = () => ({
+        result: async () => ({
+          stopReason: "toolUse",
+          content: [
+            {
+              type: "toolCall",
+              name: "approval_decision",
+              arguments: { decision: mode, reason: `${marker}\n/nix/store/pkg/bin/check` },
+            },
+          ],
+        }),
+      });
+      const notice = new Promise((resolve) => {
+        ctx.ui.notify = (message, level) => resolve({ message, level });
+      });
+      try {
+        await startSession(pi, ctx);
+        const { message, level } = await notice;
+        assert(resolutions === 1);
+        assert(level === (mode === "ask" ? "warning" : "info"));
+        if (automatic) assert(message.includes(marker));
+        assert(message.split("\n").length === 1);
+        assert(!message.includes("/nix/store/"));
+        assert(message.length <= 290);
+      } finally {
+        await shutdownSession(pi);
+        await server.close();
+      }
+    }
   });
 
   await check("uncoded REST approval 404 is externally resolved, not denied", async () => {
