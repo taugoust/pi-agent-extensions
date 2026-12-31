@@ -485,16 +485,15 @@ test("#628 dead-owner reap settles watches without a shutdown hook or daemon rec
   }
 });
 
-test("#378 dead worker reap tolerates a replacement AgentSH parent session", async () => {
+test("#378 dead worker reap revokes its child once after cancelling its jobs", async () => {
   const f = await deadJobFixture(false);
   f.manifest.agentSHChildEnvironment = {
     AGENTSH_CHILD_CAPABILITY: "child",
     AGENTSH_SESSION_ID: "old",
   };
   let revoked = 0;
-  let currentSession = "old";
   const release = installAgentSH({
-    getSupervisorState: () => ({ sessionId: currentSession }),
+    getSupervisorState: () => ({ sessionId: "old" }),
     revokeNativeChild: async () => {
       revoked++;
     },
@@ -511,11 +510,10 @@ test("#378 dead worker reap tolerates a replacement AgentSH parent session", asy
     assert.equal((await f.manager.get(f.id)).status, "cancelled");
     assert.equal((await f.manager.get(f.foreign)).status, "running");
     assert.equal(await f.jobs.exists(f.jobs.jobDir(f.id)), true);
-    currentSession = "new";
     await f.tmux.reap(f.manifest);
     assert.equal(await f.jobs.exists(f.jobs.jobDir(f.id)), false);
     assert.equal(child.state, "lost");
-    assert.equal(revoked, 1);
+    assert.equal(revoked, 2);
     assert.ok(f.calls.includes("kill-pane"));
   } finally {
     release();

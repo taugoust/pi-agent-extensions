@@ -162,20 +162,20 @@ export function workerCommandAuthority(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   if (manifest.launchMode === "agentsh-child") {
+    const child = manifest.agentSHChildEnvironment;
     try {
-      const child = manifest.agentSHChildEnvironment;
       const auth = bridge?.getSupervisorTransportAuthentication?.();
       return Boolean(
         child?.AGENTSH_CHILD_CAPABILITY &&
-        auth &&
-        auth.headers["X-AgentSH-Child-Capability"] === child.AGENTSH_CHILD_CAPABILITY &&
+        auth?.headers["X-AgentSH-Child-Capability"] === child.AGENTSH_CHILD_CAPABILITY &&
         auth.socketPath === child.AGENTSH_SESSION_SUPERVISOR &&
         auth.sessionId === child.AGENTSH_SESSION_ID &&
         String(auth.generation) === child.AGENTSH_SESSION_SUPERVISOR_GENERATION &&
         auth.incarnationId === child.AGENTSH_SESSION_SUPERVISOR_INCARNATION,
       );
-    } catch {
-      return false;
+    } catch (error) {
+      if (error instanceof Error && error.name === "AgentSHNoTransportAuthorityError") return false;
+      throw error;
     }
   }
   return manifest.assignedGoal?.backend === "pi-auto"
