@@ -4843,8 +4843,10 @@ export class TuiNativeManager {
                 child_id: c.childId,
                 displayName: this.canonicalTitle(c),
                 message: String(data.message ?? ""),
+                // Landing steps go only with an ask, never with a checklist or PR notice, so
+                // Pi doesn't land work its coordinator hasn't handed over.
                 ...(c.spec.assignedGoal?.backend === "pi-auto" &&
-                (data.requires_guidance === true || data.wake_parent === true)
+                (data.requires_guidance === true || data.ask === true)
                   ? { owner_steps: piAutoLandingSteps(c.spec.assignedGoal.entryId) }
                   : {}),
                 requires_guidance: data.requires_guidance === true,

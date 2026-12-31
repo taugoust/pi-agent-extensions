@@ -96,11 +96,21 @@ export function createGoalParentNotificationService(
   allowed: () => boolean,
 ) {
   return Object.assign(
-    (message: string, states: { key: string; revision: string }[], wakeParent = false) => {
+    (
+      message: string,
+      states: { key: string; revision: string }[],
+      wakeParent = false,
+      ask = false,
+    ) => {
       const worker = getWorker();
       if (!worker || worker.sealed || !allowed()) return false;
       worker.notification(
-        { message, requires_guidance: false, ...(wakeParent ? { wake_parent: true } : {}) },
+        {
+          message,
+          requires_guidance: false,
+          ...(wakeParent ? { wake_parent: true } : {}),
+          ...(ask ? { ask: true } : {}),
+        },
         states.length ? states : undefined,
       );
       return true;
@@ -1113,7 +1123,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       const notification_id = worker.notification({
         message,
         requires_guidance,
-        ...(params.wake_parent === true ? { wake_parent: true } : {}),
+        // A mid-turn note that wakes the parent asks it to act.
+        ...(params.wake_parent === true ? { wake_parent: true, ask: true } : {}),
       });
       if (requires_guidance)
         await recordLegacyQuestion(

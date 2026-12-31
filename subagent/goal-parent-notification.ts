@@ -2,7 +2,12 @@ import type { ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { initialState, step } from "./goal-parent-notification-machine.ts";
 import type { Event, StateRevision, Tasks } from "./goal-parent-notification-machine.ts";
 
-type ParentNotifier = (message: string, states: StateRevision[], wakeParent?: boolean) => boolean;
+type ParentNotifier = (
+  message: string,
+  states: StateRevision[],
+  wakeParent?: boolean,
+  ask?: boolean,
+) => boolean;
 export type GoalParentNotifier = ParentNotifier & {
   hasDeliveredReport(state: StateRevision): boolean;
 };
@@ -53,7 +58,12 @@ export function registerGoalParentNotifications(
             {
               type: "offer-result",
               id: effect.offer.id,
-              accepted: notify!(effect.offer.message, effect.offer.states, effect.offer.wakeParent),
+              accepted: notify!(
+                effect.offer.message,
+                effect.offer.states,
+                effect.offer.wakeParent,
+                effect.offer.ask,
+              ),
             },
             notify,
           );
