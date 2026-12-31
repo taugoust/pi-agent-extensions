@@ -261,6 +261,7 @@ test("human success, session reconciliation, abort, 404 and errors", () => {
   const snapshot = run(reconnected, { type: "snapshot", ids: ["a", "sibling"] }).state;
   const retry = run(snapshot, { type: "enqueue", id: "a", egress: false });
   assert.equal(retry.route, "auto");
+  assert.equal(retry.state.pendingCount, snapshot.pendingCount);
   const reopened = run(retry.state, {
     type: "human-start",
     id: "a",

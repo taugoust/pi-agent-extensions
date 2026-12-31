@@ -201,7 +201,7 @@ export function step<Client, Token>(
         if (event.egress) next.egressApprovalIds.add(event.id);
       }
       next.pendingIds.add(event.id);
-      pendingChanged(1);
+      pendingChanged(next.pendingIds.size - state.pendingIds.size);
       result.route = "auto";
       break;
     case "snapshot": {
