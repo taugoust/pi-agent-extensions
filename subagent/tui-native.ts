@@ -3430,6 +3430,10 @@ export class TuiNativeManager {
               throw new Error(
                 `Worktree ${path} is kept for unfinished ${c.lastOutcome?.state ?? c.state} work`,
               );
+            if (options.automatic && (await this.goalKeepsWorktree(g, c)))
+              throw new Error(
+                `Worktree ${path} is kept because its Goal is not finished. Resume uses it`,
+              );
             if (activityErrors.has(path)) throw activityErrors.get(path);
             const currentRecords = relevantRecords(await ownedWorktrees());
             if (!sameSnapshot(recordSnapshot(currentRecords), initialInventory))
@@ -3569,6 +3573,19 @@ export class TuiNativeManager {
         type: "goalRecordsAttempt",
         evidence: await this.goalEvidence(group, child, entryId, false),
       }) === true
+    );
+  }
+  /** A paused or blocked Goal resumes this coordinator in its own worktree, so automatic cleanup
+   * keeps it. An unreadable Goal store keeps it too. */
+  private async goalKeepsWorktree(group: Group, child: Child): Promise<boolean> {
+    const entryId = child.spec.assignedGoal?.entryId;
+    if (!entryId || !child.spec.worktreeInfo || child.spec.worktreeInfo.borrowed === true)
+      return false;
+    return (
+      lifecycleDecision({
+        type: "goalKeepsWorktree",
+        evidence: await this.goalEvidence(group, child, entryId, false),
+      }) !== false
     );
   }
   /** Pi has exited, or its launch never let it run. */

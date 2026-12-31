@@ -54,6 +54,7 @@ export type Event =
     }
   | { type: "goalLeftAttempt"; evidence: GoalEvidence }
   | { type: "goalRecordsAttempt"; evidence: GoalEvidence }
+  | { type: "goalKeepsWorktree"; evidence: GoalEvidence }
   | {
       type: "goalAttemptCandidate";
       groupReaping: boolean;
@@ -177,6 +178,13 @@ function goalRecords(evidence: GoalEvidence): boolean | "unknown" {
   const entry = findGoalEntry(evidence);
   return !!entry && exactGoalChild(evidence, entry.child);
 }
+/** An unfinished Goal still resumes this attempt in its worktree. Clear, completion or a newer
+ * attempt releases it. */
+function goalKeeps(evidence: GoalEvidence): boolean | "unknown" {
+  if (evidence.kind === "pending" || !goalEvidenceAvailable(evidence)) return "unknown";
+  const entry = findGoalEntry(evidence);
+  return !!entry && exactGoalChild(evidence, entry.child) && entry.status !== "complete";
+}
 type ChildUpdate = Extract<Event, { type: "settleRetained" | "markExited" | "markReaped" }>;
 type GroupUpdate = Extract<Event, { type: "admitReap" | "finishGroupReap" }>;
 export type BooleanDecisionEvent = Exclude<
@@ -249,6 +257,8 @@ export function step(state: State | undefined, event: Event): Result {
       return { accepted: true, decision: goalLeft(event.evidence) };
     case "goalRecordsAttempt":
       return { accepted: true, decision: goalRecords(event.evidence) };
+    case "goalKeepsWorktree":
+      return { accepted: true, decision: goalKeeps(event.evidence) };
     case "goalAttemptCandidate":
       return {
         accepted: true,
