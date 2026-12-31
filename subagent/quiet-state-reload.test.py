@@ -100,9 +100,8 @@ received.owner !== "parent-session") throw new Error("idle decision identity for
     if (typeof displayNameProbe !== "function") {{ ctx.ui.notify("OLD-NAMES"); return; }}
     if (displayNameProbe("Chat controls repair") !== "Chat controls repair") \
 throw new Error("canonical name lost");
-    let rejected = false;
-    try {{ displayNameProbe("one two three four five"); }} catch {{ rejected = true; }}
-    if (!rejected) throw new Error("invalid display name accepted");
+    if (displayNameProbe("one two three four five") !== "one two three four") \
+throw new Error("long display name not shortened");
     ctx.ui.notify("NEW-NAMES");
   }}}});
   pi.registerCommand("reloadtest", {{handler: async (_, ctx) => {{ await ctx.reload(); }} }});

@@ -682,8 +682,10 @@ async function inRemoteBranch(
   }
 }
 
+/** Deleting a large dependency tree takes as long as it takes. Only the caller's abort stops it,
+ * and quiet output keeps its file list under the output cap (#1291). */
 async function removeIgnoredWorktreeFiles(path: string, signal?: AbortSignal): Promise<void> {
-  await worktreeGit(["clean", "-fdX"], path, signal);
+  await worktreeGit(["clean", "-fdXq"], path, signal, undefined, null);
 }
 
 export function ownedWorktreeReapHost(
