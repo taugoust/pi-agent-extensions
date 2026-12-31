@@ -258,17 +258,17 @@ CPU seconds in 120 seconds is blocked and is killed as hung. A deadlocked four-t
 CPU seconds in 120 seconds. The watchdog does not judge a window in which the checker itself could
 not sample on time. The report records wall and CPU time for every step.
 
-Budgets are about four times the largest step measured on a 12-core x86_64-linux builder. Two runs
-with other builds at load averages of 12 to 73 changed step wall times by up to 2.6 times. CPU time
-for the whole run changed by 0.2%.
+Budgets are about four times the largest step measured on a shared 12-core x86_64-linux builder.
+Four runs, two of them beside other builds of this repository, saw load averages of 11 to 73. Wall
+time for the same step changed by up to 4.1 times. CPU time for the whole run changed by 2.4%.
 
 | Step                 | Largest wall time | Largest CPU time | CPU budget per process |
 | -------------------- | ----------------- | ---------------- | ---------------------- |
 | Checker tests        | 18 s              | 61 s             | 240 s                  |
-| Product conformance  | 13 s              | 7 s              | 60 s                   |
+| Product conformance  | 16 s              | 7 s              | 60 s                   |
 | Quint compile        | 45 s              | 32 s             | 150 s                  |
 | Slice-12 watch pairs | 61 s              | 72 s             | 300 s                  |
-| Other engine runs    | 22 s              | 31 s             | 120 s                  |
+| Other engine runs    | 22 s              | 32 s             | 120 s                  |
 | Checker process      | 486 s in total    | 76 s             | 300 s soft limit       |
 
 The paired engines, full states, five temporal branches, memory limits and default coverage are
