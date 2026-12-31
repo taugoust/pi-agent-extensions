@@ -439,7 +439,13 @@ export function createDelegatedGoalExecutor(options: {
       let restored = resume
         ? validate(await handle.observe(), previous?.goalId, previous?.last.activationId)
         : undefined;
-      if (restored && restored.status !== "complete") {
+      // A Pi Auto worker exits once its Goal settles, so one whose Goal is already stopped never
+      // ran this activation. Pausing it would end the worker Resume just launched.
+      const freshPiAuto =
+        handle.backend === "pi-auto" &&
+        restored?.status !== "active" &&
+        restored?.executionStopped === true;
+      if (restored && restored.status !== "complete" && !freshPiAuto) {
         // The previous execution is verified stopped above. The fresh worker can
         // still be busy: a cancelled or lost coordinator never paused its goal,
         // or startup messages are running. Pausing stops that run in this fresh

@@ -2083,3 +2083,69 @@ test("a pushed non-forge Pi Auto repository needs its publish receipt, not a PR"
   row = applied(false);
   await assert.rejects(executor.verifyCompletion(goal));
 });
+
+test("resume does not pause a fresh Pi Auto worker whose Goal is already stopped", async () => {
+  let activation = 1,
+    status: "active" | "paused" = "paused",
+    paused = 0;
+  const snapshot = () => ({
+    goalId: "logical-goal",
+    activationId: `activation-${activation}`,
+    status,
+    executionStopped: status !== "active",
+    waiting: null,
+  });
+  const piAuto = {
+    backend: "pi-auto" as const,
+    piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+    repos: ["/workspace/project"],
+  };
+  // A Pi Auto worker ends itself once its Goal settles, so a pause here would end it.
+  const handle: GoalChildHandle = {
+    managed: true,
+    ...piAuto,
+    identity: {
+      sessionId: "owner",
+      runtimeId: "worker-runtime",
+      taskId: "task",
+      childId: "child-2",
+      jobId: "job-2",
+      attempt: 2,
+      workerEpoch: "worker-epoch-2",
+    },
+    async start() {
+      return snapshot();
+    },
+    async resume() {
+      assert.equal(paused, 0, "the fresh worker is still running");
+      status = "active";
+      activation++;
+      return snapshot();
+    },
+    async pause() {
+      paused++;
+      status = "paused";
+      return snapshot();
+    },
+    async observe() {
+      return snapshot();
+    },
+    async stop() {},
+  };
+  const executor = createDelegatedGoalExecutor({
+    sessionId: "owner",
+    runtimeId: "parent",
+    ...launching(() => handle),
+    async recover() {
+      return null;
+    },
+    async verifyStopped() {},
+  });
+  const e = entry("paused-pi-auto-goal");
+  e.repos = piAuto.repos;
+  e.child = { taskId: "task", childId: "child-1", jobId: "job-1", attempt: 1, ...piAuto };
+  await launched(executor, "resume", e);
+  await attached(executor);
+  assert.equal(paused, 0);
+  assert.equal(status, "active");
+});
