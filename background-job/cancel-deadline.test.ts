@@ -262,8 +262,7 @@ test("ended child job consumes its pending stall notice", async (t) => {
   await flush();
   assert.ok(
     entries.some(
-      (entry) =>
-        entry.data?.key === `notification:${id}:stall` && entry.data?.state === "consumed",
+      (entry) => entry.data?.key === `notification:${id}:stall` && entry.data?.state === "consumed",
     ),
   );
 });
