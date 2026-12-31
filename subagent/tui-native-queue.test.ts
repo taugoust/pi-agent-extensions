@@ -129,6 +129,8 @@ test("parent job identity uses the exact native child and its physical checkout"
       { attempt: 2 },
     ])
       assert.throws(() => f.manager.parentJobIdentity({ ...scope, ...change }));
+    store.writeManifest({ ...m, placement: { ...m.placement, backend: "hc" } });
+    assert.throws(() => f.manager.parentJobIdentity(scope));
     store.writeManifest({ ...m, activityCwd: tmpdir() });
     c.activityCwd = tmpdir();
     assert.throws(() => f.manager.parentJobIdentity(scope));
