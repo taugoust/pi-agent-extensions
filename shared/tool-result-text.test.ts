@@ -98,6 +98,15 @@ test("registered secrets are masked in output in raw and encoded forms", () => {
     assert.equal(redactCommandLine(`output ${form} ${form}`), "output *** ***");
   assert.equal(redactCommandLine("ordinary output"), "ordinary output");
 });
+test("registered secrets are masked in unpadded base64url at every byte offset", () => {
+  const token = "fixture/+credential=123";
+  registerKnownSecretValues([token]);
+  for (const prefix of ["", "x", "xy"])
+    assert.equal(
+      redactCommandLine(`output ${Buffer.from(prefix + token).toString("base64url")} end`),
+      "output *** end",
+    );
+});
 test("serialized budget includes escaping and rejects invalid limits", () => {
   const result = boundedToolResult({
     content: [{ type: "text", text: '\u0001"\\\n'.repeat(3000) }],
