@@ -1,6 +1,6 @@
 // Real offline Pi RPC parent and native subagent processes for named-profile acceptance.
 import assert from "node:assert/strict";
-import { spawn, execFile } from "node:child_process";
+import { spawn, execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { createInterface } from "node:readline";
 import { EventEmitter } from "node:events";
@@ -14,8 +14,13 @@ const [binaryArg, extensionArg, fixtureArg] = process.argv.slice(2);
 const binaryPath = binaryArg ?? process.env.PI_PROFILE_TEST_PI;
 if (!binaryPath) throw new Error("Pass the immutable Pi runtime binary or set PI_PROFILE_TEST_PI");
 const binary = resolve(binaryPath);
-const extension = resolve(extensionArg ?? join(here, "../subagent/index.ts"));
-const fixture = resolve(fixtureArg ?? join(here, "subagent-profiles-native-fixture.ts"));
+const extensionRoot = process.env.PI_PROFILE_TEST_EXTENSION_ROOT ?? resolve(here, "..");
+const sourceRoot = process.env.PI_PROFILE_TEST_SOURCE_ROOT;
+const extension = resolve(extensionArg ?? join(extensionRoot, "subagent/index.ts"));
+const fixture = resolve(
+  fixtureArg ??
+    join(sourceRoot ? join(sourceRoot, "tests") : here, "subagent-profiles-native-fixture.ts"),
+);
 const profile = (model = "scout-v1", thinking = "high", body = "PROFILE_SCOUT_INSTRUCTION_V1") =>
   `---\nname: fixture-scout\ndescription: Offline named profile acceptance ` +
   `fixture\nmodel: ${model}\nthinking: ${thinking}\ntools: read, bash\n---\n${body}\n`;
@@ -129,9 +134,46 @@ async function startParent(
     PI_TELEMETRY: "0",
     PROFILE_FIXTURE_LOG: log,
     PROFILE_SCENARIO: JSON.stringify(scenario),
+    ...(process.env.PI_PROFILE_TEST_BRIDGE_EXTENSION
+      ? { PI_PROFILE_TEST_BRIDGE_EXTENSION: process.env.PI_PROFILE_TEST_BRIDGE_EXTENSION }
+      : {}),
+    ...(process.env.PASEO_HOME ? { PASEO_HOME: process.env.PASEO_HOME } : {}),
+    ...(process.env.PASEO_HOST ? { PASEO_HOST: process.env.PASEO_HOST } : {}),
+    ...(process.env.PASEO_CLI ? { PASEO_CLI: process.env.PASEO_CLI } : {}),
+    ...(process.env.PASEO_E2E_HOLD_CHILD
+      ? { PASEO_E2E_HOLD_CHILD: process.env.PASEO_E2E_HOLD_CHILD }
+      : {}),
+    ...(process.env.PASEO_E2E_RELEASE_ROOT
+      ? { PASEO_E2E_RELEASE_ROOT: process.env.PASEO_E2E_RELEASE_ROOT }
+      : {}),
+    ...(process.env.PASEO_E2E_REAP_HISTORY_ROOT
+      ? { PASEO_E2E_REAP_HISTORY_ROOT: process.env.PASEO_E2E_REAP_HISTORY_ROOT }
+      : {}),
+    ...(process.env.PASEO_E2E_BRIDGE_TRACE
+      ? { PASEO_E2E_BRIDGE_TRACE: process.env.PASEO_E2E_BRIDGE_TRACE }
+      : {}),
+    ...(process.env.PASEO_E2E_BRIDGE_RUNTIME_DIR
+      ? { PASEO_E2E_BRIDGE_RUNTIME_DIR: process.env.PASEO_E2E_BRIDGE_RUNTIME_DIR }
+      : {}),
+    ...(process.env.PI_PASEO_BRIDGE_DEBUG
+      ? { PI_PASEO_BRIDGE_DEBUG: process.env.PI_PASEO_BRIDGE_DEBUG }
+      : {}),
+    ...(process.env.PI_PROFILE_TEST_BRIDGE_EXTENSION
+      ? {
+          PI_PASEO_BRIDGE_FORCE: "1",
+          PI_PASEO_BRIDGE_IMPORT_SESSIONS: "1",
+          PI_PASEO_BRIDGE_GENERATE_TITLES: "0",
+          PI_PASEO_BRIDGE_NO_TITLE: "1",
+        }
+      : {}),
     PI_TUI_WORKER_LAUNCHER: launcher,
     PI_SUBAGENT_BIN: launcher,
     PI_TUI_WORKER_LAUNCH_MODE: process.env.PI_TUI_WORKER_LAUNCH_MODE ?? "none",
+    ...(process.env.XDG_RUNTIME_DIR ? { XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR } : {}),
+    ...(process.env.DBUS_SESSION_BUS_ADDRESS
+      ? { DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS }
+      : {}),
+    ...(process.env.TMUX_TMPDIR ? { TMUX_TMPDIR: process.env.TMUX_TMPDIR } : {}),
     PI_TUI_WORKER_STATE_ROOT: stateRoot,
     ...(projectTrust ? { PROFILE_FIXTURE_UNTRUSTED_PROJECT: "1" } : {}),
     ...(agentSH ? { PI_AGENTSH_MOCK_SUPERVISOR: "fixture", PROFILE_FIXTURE_AGENTSH: "1" } : {}),
@@ -148,12 +190,16 @@ async function startParent(
         `fixture\n---\nPROJECT_PROFILE_INSTRUCTION\n`,
     );
   }
+  const bridgeExtension = process.env.PI_PROFILE_TEST_BRIDGE_EXTENSION;
   const entry = join(root, "parent-entry.ts");
   await writeFile(
     entry,
     `import fixture from ${JSON.stringify(fixture)};\n` +
       `import extensions from ${JSON.stringify(extension)};\n` +
-      "export default async function (pi) { await fixture(pi); await extensions(pi); }\n",
+      (bridgeExtension ? `import bridge from ${JSON.stringify(bridgeExtension)};\n` : "") +
+      "export default async function (pi) { await fixture(pi); await extensions(pi); " +
+      (bridgeExtension ? "bridge(pi); " : "") +
+      "}\n",
   );
   const session = persist ? ["--session", join(root, "session.jsonl")] : ["--no-session"];
   const args = [
@@ -327,10 +373,97 @@ async function taskRecords(stateRoot) {
     group.children.map((child) => ({ ...child, groupId: group.id, groupStatus: group.status })),
   );
 }
+async function captureFailedWorkerPane(instance) {
+  const child = (await taskRecords(instance.stateRoot)).find((task) => task.spec?.assignedGoal);
+  if (!child) return;
+  const paneText = await readFile(join(child.directory, "launch-pane.json"), "utf8").catch(
+    (error) => (error?.code === "ENOENT" ? undefined : Promise.reject(error)),
+  );
+  if (!paneText) return;
+  const pane = JSON.parse(paneText);
+  let output;
+  try {
+    output = execFileSync(
+      "tmux",
+      ["-S", pane.socketPath, "capture-pane", "-p", "-t", pane.paneId],
+      {
+        encoding: "utf8",
+        timeout: 5000,
+      },
+    );
+  } catch (error) {
+    if (String(error?.stderr ?? "").includes("can't find pane")) return;
+    throw error;
+  }
+  await writeFile(`${instance.log}.native-worker-pane`, output, { mode: 0o600 });
+  return output;
+}
 async function cleanup(instance) {
   try {
-    const groups = new Set((await taskRecords(instance.stateRoot)).map((task) => task.groupId));
-    for (const groupId of groups) await instance.promptAndWait(`reap-group: ${groupId}`);
+    const records = await taskRecords(instance.stateRoot);
+    const attemptsByGroup = new Map();
+    for (const task of records)
+      attemptsByGroup.set(
+        task.groupId,
+        Math.max(attemptsByGroup.get(task.groupId) ?? 0, task.attempt ?? 1),
+      );
+    const groups = [...attemptsByGroup.keys()].sort(
+      (left, right) => attemptsByGroup.get(right) - attemptsByGroup.get(left),
+    );
+    const assertPromptToolSucceeded = (fromIndex, description) => {
+      const result = instance.events
+        .slice(fromIndex)
+        .findLast((event) => event.type === "message_end" && event.message?.role === "toolResult");
+      assert(result, `missing tool result for ${description}`);
+      assert.notEqual(result.message.isError, true, `${description}: ${lastToolResult(instance)}`);
+    };
+    for (const groupId of groups) {
+      const unsettled = (await taskRecords(instance.stateRoot)).filter(
+        (task) =>
+          task.groupId === groupId &&
+          ["pending", "launching", "running", "waiting"].includes(task.state),
+      );
+      if (unsettled.length) {
+        const releaseRoot = process.env.PASEO_E2E_RELEASE_ROOT;
+        if (releaseRoot) {
+          for (const task of unsettled) {
+            const releaseFile = join(releaseRoot, `${task.taskId}-${task.childId}`);
+            let release = await readFile(releaseFile, "utf8").catch(() => "");
+            if (!release.includes("rows observed; waiting for child transcript")) continue;
+            const deadline = Date.now() + 15_000;
+            while (!release.includes("PASEO rows and timeline observed") && Date.now() < deadline) {
+              await new Promise((resolve) => setTimeout(resolve, 100));
+              release = await readFile(releaseFile, "utf8").catch(() => "");
+            }
+          }
+        }
+        let fromIndex = instance.events.length;
+        await instance.promptAndWait(`cancel-group: ${groupId}`);
+        assertPromptToolSucceeded(fromIndex, `cancel-group ${groupId}`);
+        const deadline = Date.now() + 15_000;
+        let remaining = unsettled;
+        while (remaining.length && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          remaining = (await taskRecords(instance.stateRoot)).filter(
+            (task) =>
+              task.groupId === groupId &&
+              ["pending", "launching", "running", "waiting"].includes(task.state),
+          );
+        }
+        assert.equal(remaining.length, 0, `cancel-group ${groupId} did not settle every child`);
+      }
+      let fromIndex = instance.events.length;
+      await instance.promptAndWait(`reap-group: ${groupId}`);
+      assertPromptToolSucceeded(fromIndex, `reap-group ${groupId}`);
+      if (
+        process.env.PROFILE_NATIVE_ACCEPTANCE_ONLY === "1" &&
+        process.env.PASEO_E2E_REAP_HISTORY_ROOT
+      ) {
+        fromIndex = instance.events.length;
+        await instance.promptAndWait(`wait-for-paseo-reap-history: ${groupId}`);
+        assertPromptToolSucceeded(fromIndex, `PASEO reap history ${groupId}`);
+      }
+    }
   } finally {
     await instance.close();
   }
@@ -356,24 +489,26 @@ async function assertOffline(log) {
 const root = await mkdtemp(join(tmpdir(), "pf-"));
 let parent;
 try {
-  const bunLockProbe = await startParent(join(root, "bun-lock-probe"), { worktreeLockBun: true });
-  try {
-    const rows = await assertOffline(bunLockProbe.log);
-    const probe = rows.find((row) => row.event === "bun_worktree_lock_probe");
-    const probeEvidence = probe
-      ? JSON.stringify(probe).slice(0, 768)
-      : JSON.stringify({ missingProbe: true, errors: bunLockProbe.errors.slice(-8) }).slice(
-          0,
-          1200,
-        );
-    assert(probe?.passed === true, `Bun worktree lock probe failed: ${probeEvidence}`);
-    assert(
-      typeof probe.runtime === "string" && probe.runtime !== "unknown",
-      `Bun version missing from probe evidence: ${probeEvidence}`,
-    );
-    console.log(`PASS compiled Pi/Bun worktree lock probe ${JSON.stringify(probe)}`);
-  } finally {
-    await cleanup(bunLockProbe);
+  if (process.env.PROFILE_SKIP_BUN_LOCK_PROBE !== "1") {
+    const bunLockProbe = await startParent(join(root, "bun-lock-probe"), { worktreeLockBun: true });
+    try {
+      const rows = await assertOffline(bunLockProbe.log);
+      const probe = rows.find((row) => row.event === "bun_worktree_lock_probe");
+      const probeEvidence = probe
+        ? JSON.stringify(probe).slice(0, 768)
+        : JSON.stringify({ missingProbe: true, errors: bunLockProbe.errors.slice(-8) }).slice(
+            0,
+            1200,
+          );
+      assert(probe?.passed === true, `Bun worktree lock probe failed: ${probeEvidence}`);
+      assert(
+        typeof probe.runtime === "string" && probe.runtime !== "unknown",
+        `Bun version missing from probe evidence: ${probeEvidence}`,
+      );
+      console.log(`PASS compiled Pi/Bun worktree lock probe ${JSON.stringify(probe)}`);
+    } finally {
+      await cleanup(bunLockProbe);
+    }
   }
 
   // Pi owns the top-level default. Changing a startup preference does not
@@ -397,10 +532,18 @@ try {
   // overlays and executor unit seams. Its child Goal engines and state are
   // disposable, with this fixture's deterministic in-process provider only.
   // Run once following the session and once with the subagent provider set.
-  for (const provider of ["offline-profile-fixture", "offline-routing-fixture"]) {
+  const dedicatedProviders =
+    process.env.PROFILE_NATIVE_ACCEPTANCE_ONLY === "1"
+      ? ["offline-profile-fixture"]
+      : ["offline-profile-fixture", "offline-routing-fixture"];
+  for (const provider of dedicatedProviders) {
     const routed = provider === "offline-routing-fixture";
     const dir = join(root, routed ? "goal-set" : "goal-own");
-    const instance = await startParent(dir, { dedicated: true });
+    const instance = await startParent(
+      dir,
+      { dedicated: true },
+      { persist: process.env.PASEO_HOME !== undefined },
+    );
     try {
       if (routed) await instance.rpc("prompt", { message: `/subagent-provider ${provider}` });
       await instance.promptAndWait("run dedicated coordinator probe", 60_000);
@@ -446,6 +589,10 @@ try {
           "attempt after profile edit. Distinct Goal activation and exact task/child/attempt " +
           "fencing. Both activations verified stopped",
       );
+    } catch (error) {
+      const pane = await captureFailedWorkerPane(instance);
+      if (pane) console.error(`Dedicated worker pane output:\n${pane}`);
+      throw error;
     } finally {
       await cleanup(instance);
     }
@@ -474,8 +621,9 @@ try {
       const rows = await assertOffline(instance.log);
       const parentRows = rows.filter((row) => row.role === "parent");
       assert(parentRows.every((row) => row.provider === "offline-profile-fixture"));
-      const child = rows.find((row) => row.role === "child");
-      assert.equal(child.provider, "offline-routing-fixture");
+      const initialChildren = await childRequestsAtLeast(instance, 1);
+      const child = initialChildren[0];
+      assert.equal(child?.provider, "offline-routing-fixture");
       assert.equal(child.model, "gpt-6-luna");
       const record = (await taskRecords(instance.stateRoot))[0];
       await instance.rpc("prompt", { message: "/subagent-provider clear" });
@@ -487,14 +635,22 @@ try {
         assert.equal(row.model, "gpt-6-luna");
       }
 
-      await instance.promptAndWait("launch after clearing provider");
-      const latest = (await childRows()).at(-1);
-      assert.equal(latest.provider, "offline-profile-fixture");
-      assert.equal(latest.model, "gpt-6-luna");
+      if (process.env.PROFILE_NATIVE_ACCEPTANCE_ONLY !== "1") {
+        const childCountBeforeClear = (await childRows()).length;
+        await instance.promptAndWait("launch after clearing provider");
+        const latest = (await childRequestsAtLeast(instance, childCountBeforeClear + 1)).at(-1);
+        assert.equal(latest.provider, "offline-profile-fixture");
+        assert.equal(latest.model, "gpt-6-luna");
+      }
       console.log("PASS subagent provider setting routes new workers and keeps running ones");
     } finally {
       await cleanup(instance);
     }
+  }
+
+  if (process.env.PROFILE_NATIVE_ACCEPTANCE_ONLY === "1") {
+    console.log("PASS private worker and Goal acceptance profiles");
+    process.exit(0);
   }
 
   // A narrowed launch stays inside the profile ceiling. This is a real child Pi
@@ -964,7 +1120,11 @@ try {
   if (parent) await parent.close();
   // Workers can still write their last state while they exit, so retry the removal.
   // A failed removal must not hide the error that ended the test.
-  await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }).catch((error) =>
-    console.error(`Could not remove ${root}.\n${error.message}`),
-  );
+  if (process.env.PROFILE_ACCEPTANCE_KEEP === "1") {
+    console.error(`Retained private profile fixture at ${root}`);
+  } else {
+    await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }).catch(
+      (error) => console.error(`Could not remove ${root}.\n${error.message}`),
+    );
+  }
 }

@@ -2,9 +2,11 @@
 // Loaded explicitly by the parent and from isolated child settings; never uses HTTP.
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { spawn } from "node:child_process";
+import { existsSync, watch } from "node:fs";
 import { appendFile, mkdtemp, open, readdir, readlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { installLocalJobController } from "../shared/background-job.js";
 import { worktreeLock } from "../shared/worktree-lock.ts";
 
 const providerId = "offline-profile-fixture";
@@ -61,6 +63,43 @@ function offlineMessage(model: any, content: any[], stopReason: string) {
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function waitForPrivateRelease(file: string): Promise<void> {
+  const releaseAll = join(dirname(file), "ALL");
+  const released = () => existsSync(file) || existsSync(releaseAll);
+  return new Promise((resolve) => {
+    if (released()) return resolve();
+    const watcher = watch(dirname(file), (_event, name) => {
+      if ((name === null || name === basename(file) || name === "ALL") && released()) {
+        watcher.close();
+        resolve();
+      }
+    });
+    if (released()) {
+      watcher.close();
+      resolve();
+    }
+  });
+}
+
+function waitForPaseoReapHistory(file: string, timeoutMs = 35_000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const finish = (error?: Error) => {
+      clearTimeout(timer);
+      watcher.close();
+      error ? reject(error) : resolve();
+    };
+    if (existsSync(file)) return resolve();
+    const watcher = watch(dirname(file), (_event, name) => {
+      if ((name === null || name === basename(file)) && existsSync(file)) finish();
+    });
+    const timer = setTimeout(
+      () => finish(new Error("Timed out waiting for live PASEO reap/history confirmation")),
+      timeoutMs,
+    );
+    if (existsSync(file)) finish();
+  });
 }
 
 type TrackedContender = {
@@ -272,19 +311,28 @@ export default async function profileFixture(pi: any) {
   // These disposable raw-Pi profile workers install no background-job tool or
   // persisted job inventory. Explicitly attest that test-only empty inventory,
   // as in tui-worker-test-empty-jobs.ts, rather than weakening production reap.
-  if (process.env.PI_TUI_WORKER_MANIFEST)
+  if (process.env.PI_TUI_WORKER_MANIFEST) {
+    let uninstallJobController: (() => void) | undefined;
     pi.on("session_start", (_event: any, ctx: any) => {
       if (pi.getAllTools().some((tool: any) => tool.name === "background_job"))
         throw new Error("Profile fixture unexpectedly has a real job tool");
-      (globalThis as any).__paeLocalJobControllerV1 = {
-        protocol: 1,
+      uninstallJobController?.();
+      uninstallJobController = installLocalJobController({
         sessionId: ctx.sessionManager.getSessionId(),
+        async execute() {
+          throw new Error("The isolated profile worker has no background_job tool");
+        },
+        async cancelOwnedActiveJobs() {
+          return 0;
+        },
         async prepareReap(preserve: (report: unknown) => Promise<void>) {
           await preserve({ jobs: [], fixture: "isolated profile worker; no job tool installed" });
           return () => {};
         },
-      };
+      });
     });
+    pi.on("session_shutdown", () => uninstallJobController?.());
+  }
 
   const scenario = JSON.parse(process.env.PROFILE_SCENARIO ?? "{}");
   if (scenario.worktreeLockBun) {
@@ -315,6 +363,31 @@ export default async function profileFixture(pi: any) {
     const { registerDedicatedCoordinatorProbe } =
       await import("./dedicated-coordinator-native-probe.ts");
     registerDedicatedCoordinatorProbe(pi, append);
+  }
+  if (!process.env.PI_SUBAGENT_ID && process.env.PASEO_E2E_REAP_HISTORY_ROOT) {
+    pi.registerTool({
+      name: "fixture_paseo_reap_barrier",
+      label: "Wait for PASEO reap history verification",
+      description: "Hold the private parent open until PASEO verifies terminal history",
+      parameters: {
+        type: "object",
+        properties: { group_id: { type: "string", pattern: "^subagent-job-[a-f0-9]{24}$" } },
+        required: ["group_id"],
+        additionalProperties: false,
+      },
+      async execute(_id: string, params: any) {
+        const groupId = String(params.group_id ?? "");
+        if (!/^subagent-job-[a-f0-9]{24}$/.test(groupId))
+          throw new Error("Invalid private reap group identity");
+        await waitForPaseoReapHistory(
+          join(process.env.PASEO_E2E_REAP_HISTORY_ROOT!, `history-${groupId}`),
+        );
+        return {
+          content: [{ type: "text", text: "PASEO terminal status and history replay confirmed" }],
+          details: {},
+        };
+      },
+    });
   }
 
   pi.on("tool_call", async (event: any, ctx: any) => {
@@ -419,13 +492,35 @@ export default async function profileFixture(pi: any) {
         },
       ];
       let stopReason = "stop";
+      if (child && process.env.PI_DEDICATED_GOAL_CHILD === "1") {
+        content = [
+          { type: "text", text: "Waiting for the private lifecycle probe." },
+          {
+            type: "toolCall",
+            id: `profile-goal-wait-${++toolCallId}`,
+            name: "goal_wait",
+            arguments: {
+              reason: "Waiting for the private lifecycle probe",
+              resume_after_ms: 300000,
+            },
+          },
+        ];
+        stopReason = "toolUse";
+      }
       if (!child && users.length > handledUserCount) {
         handledUserCount = users.length;
         const last = users.at(-1) ?? "";
-        let args: Record<string, unknown>;
+        let args: Record<string, unknown> = {};
+        let scenario: Record<string, unknown> = {};
         const resume = last.match(/resume-task:\s*(subagent-task-[a-f0-9]{24})/i);
         const reap = last.match(/reap-group:\s*(subagent-job-[a-f0-9]{24})/i);
-        if (resume)
+        const cancel = last.match(/cancel-group:\s*(subagent-job-[a-f0-9]{24})/i);
+        const reapHistory = last.match(
+          /wait-for-paseo-reap-history:\s*(subagent-job-[a-f0-9]{24})/i,
+        );
+        if (reapHistory) args = { group_id: reapHistory[1] };
+        else if (cancel) args = { operation: "cancel", job_id: cancel[1] };
+        else if (resume)
           args = {
             operation: "resume",
             task_id: resume[1],
@@ -433,20 +528,21 @@ export default async function profileFixture(pi: any) {
           };
         else if (reap) args = { operation: "reap", job_id: reap[1] };
         else {
-          const scenario = JSON.parse(process.env.PROFILE_SCENARIO ?? "{}") as Record<
-            string,
-            unknown
-          >;
+          scenario = JSON.parse(process.env.PROFILE_SCENARIO ?? "{}") as Record<string, unknown>;
           args = (
             scenario.params && typeof scenario.params === "object" ? scenario.params : scenario
           ) as Record<string, unknown>;
         }
-        const dedicatedProbe = scenario.dedicated && !resume && !reap;
+        const dedicatedProbe = scenario.dedicated && !resume && !reap && !reapHistory;
         content = [
           {
             type: "toolCall",
             id: `profile-test-${++toolCallId}`,
-            name: dedicatedProbe ? "fixture_dedicated_probe" : "subagent",
+            name: reapHistory
+              ? "fixture_paseo_reap_barrier"
+              : dedicatedProbe
+                ? "fixture_dedicated_probe"
+                : "subagent",
             arguments: dedicatedProbe ? {} : args,
           },
         ];
@@ -455,7 +551,22 @@ export default async function profileFixture(pi: any) {
       const stream = createAssistantMessageEventStream();
       queueMicrotask(async () => {
         try {
-          await append({ ...request, network: false });
+          await append({
+            ...request,
+            tmux: process.env.TMUX,
+            tmuxPane: process.env.TMUX_PANE,
+            path: process.env.PATH,
+            network: false,
+          });
+          const releaseRoot = process.env.PASEO_E2E_RELEASE_ROOT;
+          const taskId = process.env.PI_HARNESS_TASK_ID;
+          const childId = process.env.PI_HARNESS_CHILD_ID;
+          const releaseFile =
+            releaseRoot && taskId && childId
+              ? join(releaseRoot, `${taskId}-${childId}`)
+              : process.env.PASEO_E2E_RELEASE_FILE;
+          if (child && process.env.PASEO_E2E_HOLD_CHILD === "1" && releaseFile)
+            await waitForPrivateRelease(releaseFile);
           const message = offlineMessage(model, content, stopReason);
           stream.push({ type: "done", reason: stopReason, message });
           stream.end();
