@@ -845,6 +845,9 @@ export function createDelegatedGoalExecutor(options: {
           // Paused while it waited. Its worker must not run the Goal, so it is stopped.
           const handle = await options.attach(structuredClone(exact), structuredClone(child));
           await handle.stop();
+          // The binding of the attempt it replaced must not stand in for this one. Its stop is
+          // now proven from the durable record, as after a reload.
+          if (bindings.get(exact.id)?.identity.attempt !== child.attempt) bindings.delete(exact.id);
         });
       })()
         .catch((error) => restorationFailures.set(exact.id, errorText(error)))
@@ -904,7 +907,9 @@ export function createDelegatedGoalExecutor(options: {
       cancelActivation(entry);
       return serialize(async () => {
         await recover(entry);
-        if (!bindings.has(entry.id)) {
+        // A starting attempt has no binding of its own yet. The one still held belongs to the
+        // attempt it replaces, so ask for the stop proof: it says to pause again once ready.
+        if (!bindings.has(entry.id) || pendingActivations.has(entry.id)) {
           await verifyStopped(entry);
           return;
         }

@@ -2243,3 +2243,106 @@ test("resume does not pause a fresh Pi Auto worker whose Goal is already stopped
   assert.equal(paused, 0);
   assert.equal(status, "active");
 });
+
+test("pausing a Pi Auto Goal whose Resume is still booting leaves it pausable", async () => {
+  const ready = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  let attempt = 1;
+  const status: Record<number, "active" | "paused"> = {};
+  const handle = (n: number): GoalChildHandle => ({
+    managed: true,
+    backend: "pi-auto",
+    piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+    identity: {
+      sessionId: "owner",
+      runtimeId: "runtime",
+      taskId: "task-vm",
+      childId: `child-vm-${n}`,
+      jobId: `job-vm-${n}`,
+      attempt: n,
+      workerEpoch: `epoch-vm-${n}`,
+    },
+    async start() {
+      calls.push(`start-${n}`);
+      status[n] = "active";
+      return {
+        goalId: "vm",
+        activationId: `a-${n}`,
+        status: "active",
+        executionStopped: false,
+        waiting: null,
+      };
+    },
+    async resume() {
+      calls.push(`resume-${n}`);
+      status[n] = "active";
+      return {
+        goalId: "vm",
+        activationId: `a-${n}-r`,
+        status: "active",
+        executionStopped: false,
+        waiting: null,
+      };
+    },
+    async pause() {
+      calls.push(`pause-${n}`);
+      status[n] = "paused";
+      return {
+        goalId: "vm",
+        activationId: `a-${n}`,
+        status: "paused",
+        executionStopped: true,
+        waiting: null,
+      };
+    },
+    observe: async () => ({
+      goalId: "vm",
+      activationId: `a-${n}`,
+      status: status[n] ?? "paused",
+      executionStopped: status[n] !== "active",
+      waiting: null,
+    }),
+    settle: async () => assert.fail("nothing settles"),
+    async stop() {
+      calls.push(`stop-${n}`);
+    },
+  });
+  const executor = createDelegatedGoalExecutor({
+    sessionId: "owner",
+    runtimeId: "runtime",
+    selectBackend: () => "pi-auto",
+    async launch() {
+      const { taskId, childId, jobId } = handle(attempt).identity;
+      return {
+        taskId,
+        childId,
+        jobId,
+        attempt,
+        backend: "pi-auto",
+        piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+      };
+    },
+    async awaitReady(_goal, child) {
+      // Attempt 1 is ready at once; the resumed attempt boots until the test lets it.
+      if (child.attempt > 1) await ready.promise;
+    },
+    attach: async (_goal, child) => handle(child.attempt),
+    recover: async () => null,
+    async verifyStopped() {},
+  });
+  const goal = { ...entry("vm"), status: "active" as const };
+  const first = { ...goal, child: await launched(executor, "start", goal) };
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  await attached(executor);
+  await executor.pause(first);
+  // Resume launches attempt 2, whose VM is still booting when Pause arrives.
+  attempt = 2;
+  const second = { ...first, child: await launched(executor, "resume", first) };
+  await assert.rejects(executor.pause(second), /still starting/);
+  ready.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  await attached(executor);
+  // The paused attempt never runs its Goal, and the Goal can be paused now.
+  assert.deepEqual(calls, ["start-1", "pause-1", "stop-1", "stop-2"]);
+  await executor.pause(second);
+});
