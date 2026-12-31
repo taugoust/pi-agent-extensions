@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { delegatedGoalExecutor } from "./goal-execution.ts";
+import { currentDelegatedGoalExecutor } from "./goal-execution.ts";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -38,12 +38,14 @@ import {
 } from "./saved-goal-control.ts";
 import { readGoalHistory } from "./goal/history.js";
 import type { GoalRuntime } from "./goal/runtime.js";
+import { piAutoCoordinatorEnabled } from "./goal/experimental-settings.ts";
 import type { GoalStory } from "./goal-story-contract.ts";
 import type { GoalCommandController } from "./goal/commands.js";
 import { parsePrRef } from "./goal/prs.ts";
 import type { GoalPr, GoalCheck } from "../shared/goal-state.ts";
 import type { Operation, SavedGoalPrBinding } from "./service-contract.ts";
 import { createWorkflowPrTracking } from "./service-prs.ts";
+import { PI_AUTO_HOST_PR_STATUSES } from "./goal/host-publication-gate.ts";
 
 /** Delegated-goal actions that only edit metadata and never start or stop a child. */
 const METADATA_GOAL_ACTIONS = [
@@ -230,7 +232,7 @@ export async function createWorkflowGoals(
   }
   function childExecutor(): DelegatedGoalExecutor {
     current();
-    const executor = delegatedGoalExecutor;
+    const executor = currentDelegatedGoalExecutor();
     if (executor?.sessionId !== sessionId)
       throw new Error("Dedicated goal child execution is unavailable for this session");
     return executor;
@@ -716,7 +718,7 @@ export async function createWorkflowGoals(
       scopedRepos = await validateSavedGoalRepositories(scopedRepos, signal);
     const piAutoForRequest = entry?.child
       ? entry.child.backend === "pi-auto"
-      : runtime.settings.experimental?.piAutoCoordinator === true;
+      : piAutoCoordinatorEnabled(runtime.settings.experimental);
     if ((params.action === "start" || params.action === "resume") && piAutoForRequest)
       piAutoWorkerExecutable(entry);
     if (create && piAutoForRequest && scopedRepos === undefined) {
@@ -794,7 +796,7 @@ export async function createWorkflowGoals(
         if (
           params.action !== "pr" ||
           entry?.child?.backend !== "pi-auto" ||
-          !["paused", "budget_limited"].includes(entry.status) ||
+          !PI_AUTO_HOST_PR_STATUSES.includes(entry.status) ||
           !(error instanceof DelegatedGoalRevisionError)
         )
           throw error;
@@ -814,7 +816,7 @@ export async function createWorkflowGoals(
           externalBusy() ||
           !fresh ||
           fresh.revision === entry.revision ||
-          !["paused", "budget_limited"].includes(fresh.status) ||
+          !PI_AUTO_HOST_PR_STATUSES.includes(fresh.status) ||
           fresh.child?.backend !== "pi-auto" ||
           controlFingerprint(fresh) !== expected
         )
@@ -833,6 +835,13 @@ export async function createWorkflowGoals(
       current();
       prTracking.sync();
       const id = create ? result.entries.at(-1)!.id : params.goal_id!;
+      // A stopped Pi Auto Goal names its sealed Draft, read from the worker's own receipt, so
+      // the owner can land it right after Pause.
+      const saved = findDelegatedEntry(id);
+      if (saved?.child?.backend === "pi-auto" && saved.status !== "active") {
+        await delegated.refreshPiAutoGoalView(id);
+        current();
+      }
       return { scope: "saved", goal: savedGoalView(findDelegatedEntry(id)!) };
     } finally {
       managementEdits.delete(params.request_id!);
@@ -1249,7 +1258,7 @@ export async function createWorkflowGoals(
       if (["goals.start", "goals.resume"].includes(r.action)) {
         const piAuto = entry?.child
           ? entry.child.backend === "pi-auto"
-          : runtime.settings.experimental?.piAutoCoordinator === true;
+          : piAutoCoordinatorEnabled(runtime.settings.experimental);
         if (piAuto) piAutoWorkerExecutable(entry);
         const unavailable = executionUnavailableReason(entry);
         if (unavailable) throw new Error(unavailable);
@@ -1275,7 +1284,7 @@ export async function createWorkflowGoals(
       if (["goals.start", "goals.resume"].includes(r.action)) {
         const piAuto = entry?.child
           ? entry.child.backend === "pi-auto"
-          : runtime.settings.experimental?.piAutoCoordinator === true;
+          : piAutoCoordinatorEnabled(runtime.settings.experimental);
         if (piAuto) {
           piAutoWorkerExecutable(entry);
           let repos = entry?.repos;

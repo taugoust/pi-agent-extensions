@@ -1,5 +1,7 @@
 import { ROOT_PROMPT_SOCKET_ENV, ROOT_PROMPT_TOKEN_ENV } from "../shared/root-prompt-relay.ts";
 import type { GoalOriginBinding } from "../workflows/delegated-goal-contract.ts";
+import { currentAgentSH, type AgentSHNativeChild } from "../sandbox/api.ts";
+import { revokeWorkerChild } from "./native-child-revocation.ts";
 import { LaunchFailedBeforeProcess } from "./launch-record.ts";
 import { LaunchCommitProtocol } from "./launch-commit.ts";
 import {
@@ -424,7 +426,8 @@ export type TuiWorkerLaunch = {
   /** Trusted actual parent runtime disposition, NOT a tool parameter. */
   parentDisposition: "native" | "guard-only" | "full" | "unavailable";
   launcher: string;
-  launchMode: "guard-only" | "none" | "pi-auto-controller";
+  launchMode: "guard-only" | "none" | "pi-auto-controller" | "agentsh-child";
+  agentSHChildEnvironment?: Record<string, string>;
   model?: string;
   /** Captured from the owning runtime, never accepted from model tool arguments. */
   routingEnvironment?: Record<string, string>;
@@ -447,16 +450,16 @@ export type TuiWorkerLaunch = {
 export function tuiWorkerLaunchContract(
   parentDisposition: TuiWorkerLaunch["parentDisposition"],
   env: NodeJS.ProcessEnv = process.env,
-): { launcher: string; launchMode: "guard-only" | "none" } {
-  const launcher = env.PI_TUI_WORKER_LAUNCHER;
-  const launchMode = env.PI_TUI_WORKER_LAUNCH_MODE;
+): { launcher: string; launchMode: "guard-only" | "none" | "agentsh-child" } {
+  const fullChild = parentDisposition === "full";
+  const launcher = fullChild ? env.PI_TUI_AGENTSH_CHILD_LAUNCHER : env.PI_TUI_WORKER_LAUNCHER;
+  const launchMode = fullChild ? "agentsh-child" : env.PI_TUI_WORKER_LAUNCH_MODE;
   if (
     !launcher ||
     !isAbsolute(launcher) ||
-    (launchMode !== "guard-only" && launchMode !== "none") ||
-    parentDisposition === "full" ||
     parentDisposition === "unavailable" ||
-    launchMode !== (parentDisposition === "guard-only" ? "guard-only" : "none")
+    launchMode !==
+      (fullChild ? "agentsh-child" : parentDisposition === "guard-only" ? "guard-only" : "none")
   ) {
     throw new Error("Missing or mismatched trusted TUI worker launcher. Native fallback disabled");
   }
@@ -546,6 +549,7 @@ export class TuiWorkerTmux {
     return { dead: !(await workerRunning(manifest)) };
   }
   async launch(input: TuiWorkerLaunch): Promise<TuiWorkerManifest> {
+    let nativeChild: AgentSHNativeChild | undefined;
     let paneRequested = false;
     let groupKey: string | undefined;
     const protocol = new LaunchCommitProtocol();
@@ -572,8 +576,12 @@ export class TuiWorkerTmux {
           ? input.parentDisposition !== "full" ||
             input.assignedGoal?.backend !== "pi-auto" ||
             input.launcher !== process.env.PI_TUI_PI_AUTO_CONTROLLER_LAUNCHER
-          : input.parentDisposition === "full" ||
-            input.launchMode !== (input.parentDisposition === "guard-only" ? "guard-only" : "none"))
+          : input.launchMode === "agentsh-child"
+            ? input.parentDisposition !== "full" ||
+              input.launcher !== process.env.PI_TUI_AGENTSH_CHILD_LAUNCHER
+            : input.parentDisposition === "full" ||
+              input.launchMode !==
+                (input.parentDisposition === "guard-only" ? "guard-only" : "none"))
       )
         throw new Error(
           "Worker launcher mode does not match parent authority. Native fallback disabled",
@@ -740,6 +748,31 @@ export class TuiWorkerTmux {
         "PI_SESSION_ROUTING_OWNER_SESSION",
         "PI_DEDICATED_GOAL_BINDING",
       ];
+      const childSettings =
+        input.launchMode === "agentsh-child"
+          ? [
+              "AGENTSH_CONFIG",
+              "PI_AGENTSH_READ_MODE",
+              "PI_AGENTSH_REQUIRE_NETWORK_ENFORCEMENT",
+              "PI_AGENTSH_CONNECT_TIMEOUT_MS",
+              "PI_AGENTSH_TOOL_REQUEST_TIMEOUT_MS",
+              "PI_AGENTSH_COMMAND_EXECUTION_TIMEOUT_MS",
+              "PI_AGENTSH_COMMAND_TRANSPORT_SLACK_MS",
+            ]
+          : [];
+      if (input.launchMode === "agentsh-child")
+        remove.push(
+          ...childSettings,
+          "AGENTSH_DETACHED_CONTROL_TOKEN",
+          "AGENTSH_DETACHED_EVENT_TOKEN",
+          "AGENTSH_SESSION_EVENT_TOKEN",
+          "AGENTSH_DETACHED_EVENT_URL",
+          "AGENTSH_SESSION_EVENT_URL",
+          "AGENTSH_HOST_EGRESS_APPROVAL_TOKEN",
+          "AGENTSH_HOST_EGRESS_APPROVAL_CREDENTIAL_FILE",
+          "AGENTSH_HOST_EGRESS_APPROVAL_SESSION_ID",
+          "AGENTSH_HOST_EGRESS_APPROVAL_SUPERVISOR",
+        );
       const routing = input.routingEnvironment ?? {};
       if (
         Object.keys(routing).some(
@@ -747,6 +780,17 @@ export class TuiWorkerTmux {
         )
       )
         throw new Error("Invalid private routing environment");
+      if (input.launchMode === "agentsh-child") {
+        const agentSH = currentAgentSH();
+        if (!agentSH) throw new Error("AgentSH ended before its native child was prepared");
+        nativeChild = await agentSH.prepareNativeChild({
+          subagent_id: input.childId,
+          request_id: `native-${workerEpoch}`,
+          depth: 1,
+          cwd,
+        });
+        input = { ...input, agentSHChildEnvironment: nativeChild.env };
+      }
       const identityEnv: Record<string, string> = {
         ...guidanceLaunchEnvironment({
           ownerSessionId: input.ownerSessionId,
@@ -761,6 +805,12 @@ export class TuiWorkerTmux {
         // Lets this worker's prompts reach the main session instead of its unwatched pane.
         ...(input.rootPromptEnvironment ?? {}),
         ...routing,
+        ...Object.fromEntries(
+          childSettings
+            .filter((key) => process.env[key] !== undefined)
+            .map((key) => [key, process.env[key]!]),
+        ),
+        ...(input.launchMode === "agentsh-child" ? input.agentSHChildEnvironment : {}),
         ...(piAutoStateDirectory ? { PI_AUTO_STATE_DIR: piAutoStateDirectory } : {}),
         ...(piAuto ? piAutoGoalHostConfigurationEnvironment(cwd) : {}),
         [TUI_WORKER_MANIFEST_ENV]: manifestPath,
@@ -819,6 +869,9 @@ export class TuiWorkerTmux {
         schemaVersion: 1,
         launchToken: nonce,
         command: shell,
+        ...(input.agentSHChildEnvironment
+          ? { agentSHChildEnvironment: input.agentSHChildEnvironment }
+          : {}),
         groupId: input.groupId,
         childId: input.childId,
         nonce,
@@ -879,12 +932,20 @@ export class TuiWorkerTmux {
         throw error;
       }
     } catch (error) {
+      let failure = error;
+      if (nativeChild && !paneRequested)
+        await nativeChild.revoke().catch((revokeError: unknown) => {
+          failure = new AggregateError(
+            [error, revokeError],
+            "Native child launch failed and its capability was not revoked",
+          );
+        });
       const failureKind = protocol.failed({
         processRequested: paneRequested,
         exclusiveConflict: (error as NodeJS.ErrnoException)?.code === "EEXIST",
       });
-      if (failureKind === "beforeProcess") throw new LaunchFailedBeforeProcess(error);
-      throw error;
+      if (failureKind === "beforeProcess") throw new LaunchFailedBeforeProcess(failure);
+      throw failure;
     } finally {
       if (groupKey) {
         const users = this.groupLaunchUsers.get(groupKey)! - 1;
@@ -972,6 +1033,9 @@ export class TuiWorkerTmux {
       paneProcessToken,
       execution: placement.backend ?? "tmux",
       launchMode: input.launchMode,
+      ...(input.agentSHChildEnvironment
+        ? { agentSHChildEnvironment: input.agentSHChildEnvironment }
+        : {}),
       acceptance: input.acceptance ?? [],
       verification: input.verification,
       tools: input.tools,
@@ -1238,6 +1302,7 @@ export class TuiWorkerTmux {
   /** Stops the attempt's whole process tree and records that it was stopped by force. */
   async forceStop(manifest: TuiWorkerManifest): Promise<TuiWorkerStopProof> {
     await stopWorkerScope(manifest);
+    await revokeWorkerChild(currentAgentSH(), manifest.agentSHChildEnvironment);
     const stopped: TuiWorkerStopProof = {
       workerEpoch: manifest.workerEpoch,
       paneId: manifest.placement.paneId,
@@ -1254,13 +1319,19 @@ export class TuiWorkerTmux {
     const terminal = this.terminalFor(manifest.placement);
     terminal.preflightMutations();
     await stopWorkerScope(manifest);
+    await revokeWorkerChild(currentAgentSH(), manifest.agentSHChildEnvironment);
     await terminal.removePane(manifest.placement);
   }
   /** Stops a launch that never wrote its manifest. Its intent names the attempt's scope. */
   async stopUncommittedStartup(directory: string): Promise<void> {
     const store = new TuiWorkerStore(directory);
     await readdir(directory);
-    let intent: { workerEpoch?: unknown; backend?: "hc"; socketPath: string };
+    let intent: {
+      workerEpoch?: unknown;
+      backend?: "hc";
+      socketPath: string;
+      agentSHChildEnvironment?: Record<string, string>;
+    };
     try {
       intent = readPrivateJson(store.path("launch-intent.json")) as typeof intent;
     } catch (error) {
@@ -1274,6 +1345,7 @@ export class TuiWorkerTmux {
     if (typeof intent.workerEpoch !== "string" || !/^[a-f0-9]{32}$/.test(intent.workerEpoch))
       throw new Error("Launch intent names no worker scope");
     await stopWorkerScope({ workerEpoch: intent.workerEpoch });
+    await revokeWorkerChild(currentAgentSH(), intent.agentSHChildEnvironment);
     let pane: TuiWorkerPlacement | undefined;
     try {
       pane = readPrivateJson(store.path("launch-pane.json")) as TuiWorkerPlacement;
@@ -1299,8 +1371,34 @@ export class TuiWorkerTmux {
     return new BackgroundJobManager(store, backend);
   }
 
+  /**
+   * A full child's jobs are brokered into its parent's session. Adopted panes and processes are
+   * never stopped. A finished worker leaves their records. Death and reap refuse them until a
+   * human confirms removing just the records, as for a local worker's own jobs.
+   */
+  async cleanupBrokeredJobs(
+    manifest: Pick<TuiWorkerManifest, "ownerSessionId" | "childId" | "launchMode">,
+    options: Parameters<BackgroundJobManager["cleanupChildJobs"]>[2] = {},
+  ) {
+    if (manifest.launchMode !== "agentsh-child") return;
+    await (
+      await this.jobManager()
+    ).cleanupChildJobs(manifest.ownerSessionId, manifest.childId, options);
+  }
   /** Called only after inspection proves this worker dead. Its retained output is not reaped. */
-  async cancelDeadJobs(manifest: Pick<TuiWorkerManifest, "sessionFile">): Promise<void> {
+  async cancelDeadJobs(
+    manifest: Pick<
+      TuiWorkerManifest,
+      "sessionFile" | "agentSHChildEnvironment" | "ownerSessionId" | "childId" | "launchMode"
+    >,
+  ): Promise<void> {
+    await revokeWorkerChild(currentAgentSH(), manifest.agentSHChildEnvironment);
+    await this.cleanupBrokeredJobs(manifest);
+    await this.cancelDeadWorkerJobs(manifest);
+  }
+
+  /** Reap revokes the child itself, so this path leaves the capability alone. */
+  private async cancelDeadWorkerJobs(manifest: Pick<TuiWorkerManifest, "sessionFile">) {
     // Without a session header, a proven-dead worker could not have registered jobs.
     const sessionId = await workerJobSessionId(manifest.sessionFile, true, true);
     if (!sessionId) return;
@@ -1309,11 +1407,12 @@ export class TuiWorkerTmux {
   }
 
   private async cancelDeadJobsWithAdoptedCleanup(
-    manifest: Pick<TuiWorkerManifest, "sessionFile">,
+    manifest: Pick<TuiWorkerManifest, "sessionFile" | "ownerSessionId" | "childId" | "launchMode">,
     confirm: NonNullable<
       Parameters<BackgroundJobManager["cancelDeadSessionWithAdoptedCleanup"]>[1]
     >,
   ): Promise<void> {
+    await this.cleanupBrokeredJobs(manifest, { confirm });
     await runningWorkerJobs(manifest.sessionFile, true);
     const sessionId = await workerJobSessionId(manifest.sessionFile, true, true);
     if (!sessionId) return;
@@ -1332,6 +1431,7 @@ export class TuiWorkerTmux {
   }
 
   private async reapDeadJobs(manifest: TuiWorkerManifest): Promise<void> {
+    await this.cleanupBrokeredJobs(manifest);
     await runningWorkerJobs(manifest.sessionFile, true);
     const sessionId = await workerJobSessionId(manifest.sessionFile, true);
     if (!sessionId) return;
@@ -1447,7 +1547,7 @@ export class TuiWorkerTmux {
         if (options.confirmAdoptedCleanup) {
           await this.cancelDeadJobsWithAdoptedCleanup(manifest, options.confirmAdoptedCleanup);
         } else {
-          await this.cancelDeadJobs(manifest);
+          await this.cancelDeadWorkerJobs(manifest);
         }
         // A hard-killed worker never writes a cleanup record. Once Pi and its scope ended,
         // cancelling its jobs lets a normal reap finish it.
@@ -1532,6 +1632,7 @@ export class TuiWorkerTmux {
     // while the retained coordinator pane is still available on failure.
     await options.beforeRemove?.();
     await this.reapDeadJobsWithAdoptedCleanup(manifest, options.confirmAdoptedCleanup);
+    await revokeWorkerChild(currentAgentSH(), manifest.agentSHChildEnvironment);
     await terminal.removePane(placement);
     atomicPrivateJson(store.path("reaped.json"), {
       workerEpoch: manifest.workerEpoch,

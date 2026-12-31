@@ -65,9 +65,12 @@ async function installPiAutoHostAccountEnforcementOnce(
     const file = env[PI_AUTO_HOST_ACCOUNT_STORE_FILE_ENV];
     if (!file || !isAbsolute(file))
       throw new Error("Original host account store path is unavailable; request blocked.");
+    const store = new AccountStore(new FileAccountStorageBackend(file));
+    // Bind the concrete store here; the loader contract only sees its reader.
     return {
-      store: new AccountStore(new FileAccountStorageBackend(file)),
-      accountsExtension: accounts.default,
+      store,
+      accountsExtension: (pi, { routingEnvironment }) =>
+        accounts.default(pi, { store, routingEnvironment }),
     };
   },
 ): Promise<RoutingProfile | undefined> {

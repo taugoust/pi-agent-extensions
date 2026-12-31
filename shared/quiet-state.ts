@@ -1,4 +1,5 @@
 import { readExtensionDefaults } from "./extension-defaults.js";
+import { redactCommandLine } from "./redact-command.ts";
 import { sessionLifetime, type RuntimeLifetime } from "./runtime-lifetime.ts";
 import { handoffRuntime, receiveRuntime } from "./runtime-handoff.ts";
 import { setStatusIfChanged } from "./status-line.ts";
@@ -1638,6 +1639,11 @@ function enqueueUpdate(hub: Hub, data: QuietUpdate, delayMs: number): boolean {
     success,
   });
   if (effect.state === "queued") {
+    if (!outcome.rejected && hub.ui && hub.ctx?.hasUI && data.kind === "job" && data.completion) {
+      const lines = (data.message || data.state || "").trim().split(/\r?\n/);
+      const summary = `${data.displayName || data.id}. ${lines[0]}. ${lines.at(-1)}`;
+      hub.ctx.ui.notify(redactCommandLine(summary).replace(/\s+/g, " ").slice(0, 240), "info");
+    }
     schedule(hub, delayMs);
     return !outcome.rejected;
   }

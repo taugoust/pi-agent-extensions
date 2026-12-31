@@ -31,6 +31,7 @@ import { callTuiWorker } from "./tui-worker-client.ts";
 import { TaskNameStore } from "./task-name-store.ts";
 import { TuiWorkerTmux, WorkerAliasProjection } from "./tui-worker-tmux.ts";
 import { MAX_PARENT_NOTIFICATION_BYTES } from "../shared/notification-limits.ts";
+import { installQuietState } from "../shared/quiet-state.ts";
 import {
   MAX_TASK_OUTCOME_ARTIFACTS,
   MAX_TASK_OUTCOME_SUMMARY_BYTES,
@@ -41,7 +42,7 @@ import { ModelInactivityWatch } from "./model-inactivity.ts";
 import { localJobController, type LocalJobController } from "../shared/background-job.ts";
 import { delegatedChildGoal } from "../workflows/delegated-child.ts";
 import { permissionGateOperator } from "../shared/command-authority.ts";
-import { localSubagents } from "../shared/local-subagents.ts";
+import { currentLocalSubagents } from "../shared/local-subagents.ts";
 import { installParentIdleAdmission } from "../idle-context-warning/admission.ts";
 import { installGoalParentNotifier } from "./goal-parent-notification.ts";
 let taskNameOwner: object | undefined;
@@ -61,6 +62,22 @@ export function isAcceptedGoalCompletion(event: {
     !event.isError &&
     (event.details as { accepted?: unknown } | undefined)?.accepted === true
   );
+}
+
+export async function observeWorkerJobResult(
+  worker: TuiWorkerServer | undefined,
+  details: any,
+  failed = false,
+) {
+  if (
+    !failed &&
+    worker?.manifest.launchMode === "agentsh-child" &&
+    details?.action === "start" &&
+    ["starting", "running"].includes(details.status)
+  )
+    worker.awaitJobIds([details.job_id]);
+  if (worker?.manifest.launchMode === "agentsh-child" && details?.timed_out) return;
+  await worker?.observeJobResult(details?.action, details);
 }
 
 export async function cancelWorkerOwnedJobs(
@@ -130,9 +147,20 @@ function coordinatorCompactTokens(): number {
   return Number.isSafeInteger(raw) && raw > 0 ? raw : COORDINATOR_COMPACT_TOKENS;
 }
 
+// Pi loads every extension entry in its own module graph, so this mark is process-wide.
+const WORKER_STARTED = Symbol.for("pi-agent-extensions.tui-worker-started");
+
+/** Whether a worker entry of this Pi process already started its worker. pi-auto loads
+ * the bundle (with this entry) and the Pi Auto Goal helper; the helper must not start
+ * a second worker, and only the bundle's graph sees the sandbox's live transport. */
+export function tuiWorkerStartedInProcess(): boolean {
+  return (globalThis as Record<symbol, unknown>)[WORKER_STARTED] === true;
+}
+
 export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void> {
   const manifestPath = process.env[TUI_WORKER_MANIFEST_ENV];
   if (!manifestPath) return;
+  (globalThis as Record<symbol, unknown>)[WORKER_STARTED] = true;
   configureGoalBackend(readExtensionDefaults("workflows").goals as GoalBackendSettings | undefined);
   const launchManifest =
     process.env.PI_DEDICATED_GOAL_CHILD === "1"
@@ -148,6 +176,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     await goalWorker(pi, { releaseCancellation: () => worker?.releaseCancellation() });
   }
   guidanceWorker(pi);
+  const jobWakes = installQuietState(pi);
   // Unattended TUI workers must not wait at a trust dialog before their control
   // socket exists. Keep saved/global policy; decline only the unresolved ask,
   // for this process alone. Never read untrusted project settings to decide.
@@ -515,7 +544,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
               "Child-local job cleanup controller unavailable for this session. Reload/recover " +
                 "the child before reaping",
             );
-          const subagents = localSubagents;
+          const subagents = currentLocalSubagents();
           if (subagents?.sessionId !== session.sessionManager.getSessionId())
             throw new Error(
               `Child-local subagent cleanup controller unavailable ` +
@@ -554,7 +583,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
           )
             throw new Error("Worktree cleanup reservation/session identity changed");
           const actorSessionId = session.sessionManager.getSessionId();
-          const subagents = localSubagents;
+          const subagents = currentLocalSubagents();
           if (subagents?.sessionId !== actorSessionId)
             throw new Error(
               "Authenticated managed-worker activity inventory unavailable. Recover the child " +
@@ -663,8 +692,13 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
           if (context !== session || !allowed()) return "cancel";
           return result;
         },
-        send: (message, mode, source = "parent") => {
+        send: (message, mode, source = "parent", jobId) => {
           if (!allowed()) throw new Error("Worker or child-local command authority unavailable");
+          if (jobId) {
+            if (!jobWakes.enqueue(context!, { kind: "job", id: jobId, completion: true, message }))
+              throw new Error("Worker job completion was not queued");
+            return;
+          }
           // Neither source enters slash-command dispatch. Parent instructions and
           // trusted panel-user messages remain visibly distinct in session history.
           const user = source === "user";
@@ -917,7 +951,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
   });
   pi.on("tool_result", async (event, ctx) => {
     if (event.toolName === "background_job")
-      await worker?.observeJobResult((event.details as any)?.action, event.details);
+      await observeWorkerJobResult(worker, event.details, event.isError);
     if (event.isError) {
       try {
         worker?.inhibitAutoContinuation();

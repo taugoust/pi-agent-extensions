@@ -283,6 +283,7 @@ export class PiAutoGoalBackend<
           priorResourceRecordPath: string;
           priorManifestPath: string;
         };
+        landed?: true;
       }
     | undefined
   > {
@@ -302,6 +303,7 @@ export class PiAutoGoalBackend<
           priorResourceRecordPath: string;
           priorManifestPath: string;
         };
+        landed?: true;
       }
     | undefined
   > {
@@ -334,14 +336,19 @@ export class PiAutoGoalBackend<
     claimGoalResumeDraft(owner, entryId, status.draft_id);
     const finalization = status.finalization;
     if (finalization?.complete === true) {
-      verifyPiAutoGoalCleanup(
+      const finished = verifyPiAutoGoalCleanup(
         launch.manifest,
         launch.status,
         launch.binding.identity,
         entryId,
         launch.expected,
       );
-      return undefined;
+      // The host applied a change from this Draft. Its PR, not a new Draft, carries the Goal on.
+      return finished.some(
+        (repo) => repo.intent === "applied" && repo.result_commit !== repo.baseline_commit,
+      )
+        ? { landed: true }
+        : undefined;
     }
     const resumeDraftId = verifyPiAutoUnappliedDraft(status, sealed);
     if (
@@ -932,6 +939,23 @@ export class PiAutoGoalBackend<
     if (!this.manager.lifecycleContext(owner, undefined, false))
       throw new Error("Managed Goal owner context changed");
     if (!entryId) throw new Error("Choose a saved Goal to forget");
+  }
+  /** Whether the attempt's receipt shows its VM stopped with the Draft sealed. Any doubt is no. */
+  async stoppedSealed(owner: string, child: DelegatedGoalChild, entryId: string) {
+    try {
+      const launch = await this.readPiAutoGoalStatus(owner, child, entryId);
+      return (
+        verifyPiAutoGoalStopped(
+          launch.manifest,
+          launch.status,
+          launch.binding.identity,
+          entryId,
+          launch.expected,
+        ) === "sealed"
+      );
+    } catch {
+      return false;
+    }
   }
   /** A Pi Auto Goal is stopped only when its worker reports the VM stopped. */
   async verifyVmStopped(

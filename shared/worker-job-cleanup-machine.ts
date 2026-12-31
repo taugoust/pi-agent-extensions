@@ -10,7 +10,9 @@ export type State = {
   routine: readonly string[];
   inventory: readonly JobRecord[];
   evidenceSaved: boolean;
-  mode?: "reap" | "dead" | "discard" | "active";
+  mode?: "reap" | "dead" | "discard" | "active" | "child";
+  /** Set when the cleanup covers one child's brokered jobs in its parent's session. */
+  childId?: string;
   discardConfirmed?: boolean;
   evidence: { jobs: unknown[] };
   remainingBytes: number;
@@ -30,12 +32,17 @@ export type Event =
   | { type: "record"; record: JobRecord; adoptedAllowed: boolean }
   | {
       type: "inventory";
-      mode: "reap" | "dead" | "discard" | "active";
+      mode: "reap" | "dead" | "discard" | "active" | "child";
       records: JobRecord[];
       owners?: Record<string, Owner>;
+      /** Scopes discard and child cleanup to one child's brokered jobs. */
+      childId?: string;
+      /** Child cleanup leaves adopted records in place instead of refusing. */
+      keepAdopted?: boolean;
     }
   | { type: "confirmed-discard"; confirmed: boolean }
   | { type: "dead-record"; record?: JobRecord; owner: Owner }
+  | { type: "child-record"; record?: JobRecord }
   | { type: "discard-record"; record?: JobRecord }
   | {
       type: "snapshot";
@@ -202,10 +209,27 @@ export function step(state: State, event: Event): Decision {
             .filter((record) => active(record, state.sessionId))
             .map((record) => record.metadata.id),
         );
-      const foreign = event.records.find((record) => record.metadata.sessionId !== state.sessionId);
+      if (event.mode === "child" && !event.childId) return invalid();
+      const foreign = event.records.find(
+        (record) =>
+          record.metadata.sessionId !== state.sessionId ||
+          (event.childId !== undefined && record.metadata.childId !== event.childId),
+      );
       if (foreign)
         return reject(`Background job ${foreign.metadata.id} changed owner during cleanup`, true);
       const ids = event.records.map((record) => record.metadata.id);
+      const scope = event.childId === undefined ? {} : { childId: event.childId };
+      if (event.mode === "child") {
+        // The parent owns these jobs, so its live identity proves nothing about the child.
+        // The caller proves the child gone. Adoption never grants host cleanup.
+        if (!event.keepAdopted && event.records.some(adopted))
+          return reject("Adopted jobs need explicit user cleanup before worker reap.", true);
+        return accept(
+          "cancel-child",
+          { phase: "draining", inventory: event.records, mode: event.mode, ...scope },
+          event.records.filter((record) => !adopted(record)).map((record) => record.metadata.id),
+        );
+      }
       if (event.mode === "reap") {
         // A finished adopted job keeps its evidence like any other; only its record is dropped.
         const blocked = event.records.filter(
@@ -244,7 +268,7 @@ export function step(state: State, event: Event): Decision {
       }
       return accept(
         event.mode === "discard" ? "confirm-discard" : "cancel-dead",
-        { phase: "draining", inventory: event.records, mode: event.mode },
+        { phase: "draining", inventory: event.records, mode: event.mode, ...scope },
         event.mode === "discard"
           ? event.records.filter(adopted).map((record) => record.metadata.id)
           : ids,
@@ -272,9 +296,26 @@ export function step(state: State, event: Event): Decision {
       )
         return reject("Job ownership changed during dead worker cleanup.", true);
       return accept("cancel");
+    case "child-record":
+      if (state.kind !== "session" || state.phase !== "draining" || state.mode !== "child")
+        return invalid();
+      if (!event.record) return accept("skip");
+      if (
+        adopted(event.record) ||
+        event.record.metadata.sessionId !== state.sessionId ||
+        event.record.metadata.childId !== state.childId
+      )
+        return reject("Job ownership changed during child job cleanup.", true);
+      return accept(event.record.result ? "reap" : "cancel-reap");
     case "discard-record":
       if (state.kind !== "session" || state.phase !== "draining" || !state.discardConfirmed)
         return invalid();
+      if (
+        event.record &&
+        state.childId !== undefined &&
+        event.record.metadata.childId !== state.childId
+      )
+        return reject("Job ownership changed during child job cleanup.", true);
       return accept(
         !event.record || !adopted(event.record)
           ? "skip"

@@ -60,6 +60,8 @@ export type DelegatedGoalResumePreparation = {
     priorResourceRecordPath: string;
     priorManifestPath: string;
   };
+  /** The stopped attempt's Draft was applied with changes. Resume follows its PRs instead. */
+  landed?: true;
 };
 export type RequiredGoalPr = { forgeRepository: string; branch: string; headSha: string };
 export type DelegatedGoalCompletionVerification = {
@@ -231,6 +233,7 @@ export type DelegatedGoalClearVerification = Readonly<{
   entryRevision: number;
 }>;
 export interface DelegatedGoalExecutor {
+  hasLocalAuthenticatedFullBridge?(): boolean;
   executionAvailable?(entry?: Readonly<DelegatedGoalEntry>): boolean;
   executionUnavailableReason?(entry?: Readonly<DelegatedGoalEntry>): string | null;
   preflight?(

@@ -153,20 +153,20 @@ let
         });
   };
 in
-assert (goalJSON goalDefaults).goal.experimental.piAutoCoordinator == false;
+assert (goalJSON goalDefaults).goal.experimental == { };
 assert
   (goalJSON goalLimits).goal.continuationLimits == {
     automaticTurns = 12;
     noProgressTurns = 6;
   };
-assert (goalJSON goalLimits).goal.experimental.piAutoCoordinator == false;
+assert (goalJSON goalLimits).goal.experimental == { };
 assert
   (goalJSON (evaluate {
     extensions.workflows = {
       enable = true;
-      goal.experimental.piAutoCoordinator = true;
+      goal.experimental.piAutoCoordinator = false;
     };
-  })).goal.experimental.piAutoCoordinator;
+  })).goal.experimental.piAutoCoordinator == false;
 # Removed feature selections fail explicitly rather than installing missing sources.
 assert !(registry.extensions ? pager);
 assert !(builtins.tryEval (builtins.deepSeq (registry.resolveExtensions [ "pager" ]) true)).success;

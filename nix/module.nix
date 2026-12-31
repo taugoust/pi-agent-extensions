@@ -90,9 +90,11 @@ let
     workflows = {
       goal = {
         continuationLimits = cfg.extensions.workflows.goal.continuationLimits;
-        experimental = {
-          inherit (cfg.extensions.workflows.goal.experimental) piAutoCoordinator;
-        };
+        experimental =
+          lib.optionalAttrs (cfg.extensions.workflows.goal.experimental.piAutoCoordinator != null)
+            {
+              inherit (cfg.extensions.workflows.goal.experimental) piAutoCoordinator;
+            };
       };
       goals = {
         inherit (cfg.extensions.workflows.goals) taskData;
@@ -381,10 +383,11 @@ in
         ))
         {
           workflows.goal = {
-            experimental.piAutoCoordinator = boolOption false (
-              "Select the experimental pi-auto executor for saved coordinator Goals. "
-              + "The native executor remains the default."
-            );
+            experimental.piAutoCoordinator = lib.mkOption {
+              type = lib.types.nullOr lib.types.bool;
+              default = null;
+              description = "Override the executor selection for saved coordinator Goals.";
+            };
             continuationLimits = lib.genAttrs [ "automaticTurns" "noProgressTurns" ] (
               name:
               lib.mkOption {

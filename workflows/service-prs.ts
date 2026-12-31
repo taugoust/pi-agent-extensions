@@ -5,7 +5,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import type { RuntimeLifetime } from "../shared/runtime-lifetime.ts";
 import { type DelegatedGoalRegistry } from "./delegated-goals.ts";
 import { savedGoalPrNotificationToolCallId } from "./saved-goal-notifications.ts";
-import { verifyHostPrCompletion } from "./goal/host-publication-gate.ts";
+import { PI_AUTO_HOST_PR_STATUSES, verifyHostPrCompletion } from "./goal/host-publication-gate.ts";
 import {
   checkPr,
   gateResult,
@@ -59,7 +59,7 @@ export function createWorkflowPrTracking(
       .entries.filter(
         (entry) =>
           entry.child?.backend === "pi-auto" &&
-          ["active", "paused", "budget_limited"].includes(entry.status) &&
+          ["active", ...PI_AUTO_HOST_PR_STATUSES].includes(entry.status) &&
           entry.hostPrs?.some((pr) => pr.ref === ref),
       );
     if (!before.length) return;
@@ -176,7 +176,7 @@ export function createWorkflowPrTracking(
     for (const entry of delegated.snapshot().entries) {
       if (
         entry.child?.backend !== "pi-auto" ||
-        !["active", "paused", "budget_limited"].includes(entry.status)
+        !["active", ...PI_AUTO_HOST_PR_STATUSES].includes(entry.status)
       )
         continue;
       for (const ref of openPrRefs(entry.hostPrs)) {

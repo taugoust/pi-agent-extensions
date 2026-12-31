@@ -690,11 +690,12 @@ settings in `<getAgentDir()>/pi-goal.json` can change the response/no-progress l
 confirmation shows the effective values. Trusted-extension managed-run RPC remains disabled by
 default.
 
-`programs.pi.extensions.workflows.goal.experimental.piAutoCoordinator` (default `false`) runs new
-saved Goal coordinators in a Pi Auto VM. A Pi Auto worker cannot complete its Goal or open PRs. The
-owner pauses the Goal, applies and publishes the Draft, registers the PR with `action:"pr"` and
-completes the Goal after the PR merged. See [Pi Auto Goals](pi-auto-daily.md) for setup, daily use
-and recovery.
+`programs.pi.extensions.workflows.goal.experimental.piAutoCoordinator` (default `null`) overrides
+whether new saved Goal coordinators run in a Pi Auto VM. Unset selects Pi Auto under authenticated
+local full AgentSH and native otherwise. Explicit false opts out. A Pi Auto worker cannot complete
+its Goal or open PRs. The owner pauses the Goal, applies and publishes the Draft, registers the PR
+with `action:"pr"` and completes the Goal after the PR merged. See [Pi Auto Goals](pi-auto-daily.md)
+for setup, daily use and recovery.
 
 Goal uses the session's selected model, thinking, active tools and existing permission policy. It
 does not switch models or bypass the idle guard. Starting/updating/resuming requires Pi to be idle

@@ -184,7 +184,7 @@ test(
               assert.deepEqual(updated.tasks.slice(2, 4), [original.tasks[2], original.tasks[1]]);
               assert.equal(updated.tasks[4].text, "e\u0301".repeat(503));
               assert.equal(updated.tasks[4].status, "pending");
-              assert.equal(execution.delegatedGoalExecutor, undefined);
+              assert.equal(execution.currentDelegatedGoalExecutor(), undefined);
               content = [
                 {
                   type: "text",

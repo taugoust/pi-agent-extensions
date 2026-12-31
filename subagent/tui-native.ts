@@ -45,6 +45,7 @@ import {
   type Event as NativeLaunchEvent,
   type State as NativeLaunchState,
 } from "./native-launch-machine.ts";
+import { launchModeDisposition } from "./launch-mode.ts";
 import { step as rootLaunchStep, type State as RootLaunchState } from "./launch-commit-machine.ts";
 import {
   step as lifecycleStep,
@@ -287,7 +288,7 @@ import {
 import type { VerificationGate } from "../shared/verification-contract.ts";
 import { TaskNameStore } from "./task-name-store.ts";
 import { TUI_WORKER_CANCEL_TIMEOUT_MS } from "../shared/job-reap-timeout.ts";
-import { deadlineSignal, settlesWithin, withDeadline } from "../shared/deadline.ts";
+import { DeadlineError, deadlineSignal, settlesWithin, withDeadline } from "../shared/deadline.ts";
 import {
   subagentTmuxName,
   validateSubagentName,
@@ -298,6 +299,7 @@ import {
   TuiWorkerTmux,
   buildPiAutoRepositoryBindings,
   workerReadyTimeoutMs,
+  PI_AUTO_READY_TIMEOUT_MS,
   tuiWorkerLaunchContract,
   piAutoControllerLaunchContract,
   verificationBudget,
@@ -334,6 +336,7 @@ import {
   validateRetainedConversationFile,
 } from "./retained-conversation.ts";
 import { validateLiveEvents, validateLiveStatus } from "./live-conversation.ts";
+import { backgroundJobStartToken } from "./process-identity.ts";
 import { QUIET_STATE_RECEIPT_CUSTOM_TYPE } from "../shared/quiet-state.ts";
 import type { QuietUpdate } from "../shared/quiet-state-contract.ts";
 import type {
@@ -394,6 +397,9 @@ function startupPromptFailed(
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** How long a prompt or read waits for the shared refresh before going ahead without it. */
 const BOUNDED_REFRESH_MS = 10_000;
+/** A Goal worker's launch holds its group's refresh until the worker is ready. A Pi Auto
+ * controller boots its MicroVM first, so that refresh can last its whole readiness wait. */
+const PI_AUTO_GOAL_REFRESH_MS = PI_AUTO_READY_TIMEOUT_MS + 2 * 60_000;
 // A worker's status reads the whole job store. 1 s was too short while the worker or the host
 // was busy, so observation kept reporting a live worker as unavailable.
 const OBSERVATION_TIMEOUT_MS = 5_000;
@@ -626,7 +632,7 @@ type Group = {
   parentOwnerToken: string;
   operatorEnabled: boolean;
   launcher: string;
-  launchMode: "none" | "guard-only" | "pi-auto-controller";
+  launchMode: "none" | "guard-only" | "pi-auto-controller" | "agentsh-child";
   reaping?: boolean;
   /** The session and process that publish this fence. */
   reapingOwner?: { session: string; process: string };
@@ -679,6 +685,17 @@ const REAPED_GROUP_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_RETENTION_SWEEP_GROUPS = 64;
 const active = (child: Child) =>
   ["pending", "launching", "running", "waiting"].includes(child.state);
+/** Tells Main how to land a Pi Auto Goal whose coordinator handed its work over. The coordinator
+ * runs in a VM and can't push, so landing is the owner's step, as in the daily flow. */
+const piAutoLandingSteps = (goalId: string) =>
+  `Pi adds these steps, not the worker. Pi Auto Goal ${goalId} runs in a VM that can't push ` +
+  "or open PRs, and its checkout has no remote on purpose. If its coordinator asks to publish " +
+  "or open a PR, land it yourself now as its owner. That needs no new user instruction. " +
+  "1. Pause the Goal with goal_manage. " +
+  '2. Run subagent with mode:"draft" and the draft_id from the pause result, first with ' +
+  'action:"review", then "apply", then "publish". Publish pushes from this host. ' +
+  '3. Register the PR that publish prints with goal_manage action:"pr". ' +
+  "Don't resume it. Pi follows the PR and completes the Goal once it merged with green CI.";
 const safelyRetainedGroup = (group: Group) =>
   group.reaping !== true &&
   group.children.length > 0 &&
@@ -1095,7 +1112,7 @@ export class TuiNativeManager {
   }
   private workerLaunchContract(assignment?: ManagedGoalAssignment) {
     const disposition = this.disposition();
-    if (disposition === "full")
+    if (disposition === "full" && assignment)
       return piAutoControllerLaunchContract(disposition, assignment, this.piAutoControllerReady());
     return tuiWorkerLaunchContract(disposition);
   }
@@ -1599,6 +1616,47 @@ export class TuiNativeManager {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
       throw error;
     }
+  }
+  async jobCompletion(owner: string, childId: string, jobId: string, message: string) {
+    const c = this.byChild(owner, childId)?.child;
+    const m = c && !c.reaped ? this.manifest(c) : undefined;
+    if (!m || !this.lifecycleContext(owner)) return false;
+    const result = await callTuiWorker(m, {
+      operation: "prompt",
+      mode: "follow_up",
+      jobId,
+      message,
+    });
+    return result.ok;
+  }
+  parentJobIdentity(scope: import("../shared/guidance-contract.ts").GuidanceScope) {
+    const found = this.byChild(scope.ownerSessionId, scope.childId);
+    const c = found?.child,
+      m = c && !c.reaped ? this.manifest(c) : undefined;
+    if (
+      !m ||
+      m.launchMode !== "agentsh-child" ||
+      !(["ownerSessionId", "taskId", "childId", "attempt", "workerEpoch"] as const).every(
+        (key) => m[key] === scope[key],
+      )
+    )
+      throw new Error("Parent job worker identity is unavailable");
+    const cwd = realpathSync(m.activityCwd!);
+    if (!pathWithin(realpathSync(c!.spec.worktreeInfo?.path ?? c!.spec.cwd), cwd))
+      throw new Error("Parent job cwd is outside the worker checkout");
+    return {
+      sessionId: m.ownerSessionId,
+      childId: m.childId,
+      cwd,
+      placement:
+        m.placement.backend === "hc"
+          ? m.placement
+          : {
+              ...m.placement,
+              panePid: m.panePid!,
+              paneStartToken: backgroundJobStartToken(m.panePid!, m.paneProcessToken!),
+            },
+    };
   }
   private owned(owner: string, job: string): Group | undefined {
     const g = this.groups.get(job);
@@ -3383,6 +3441,10 @@ export class TuiNativeManager {
               throw new Error(
                 `Worktree ${path} is kept for unfinished ${c.lastOutcome?.state ?? c.state} work`,
               );
+            if (options.automatic && (await this.goalKeepsWorktree(g, c)))
+              throw new Error(
+                `Worktree ${path} is kept because its Goal is not finished. Resume uses it`,
+              );
             if (activityErrors.has(path)) throw activityErrors.get(path);
             const currentRecords = relevantRecords(await ownedWorktrees());
             if (!sameSnapshot(recordSnapshot(currentRecords), initialInventory))
@@ -3522,6 +3584,19 @@ export class TuiNativeManager {
         type: "goalRecordsAttempt",
         evidence: await this.goalEvidence(group, child, entryId, false),
       }) === true
+    );
+  }
+  /** A paused or blocked Goal resumes this coordinator in its own worktree, so automatic cleanup
+   * keeps it. An unreadable Goal store keeps it too. */
+  private async goalKeepsWorktree(group: Group, child: Child): Promise<boolean> {
+    const entryId = child.spec.assignedGoal?.entryId;
+    if (!entryId || !child.spec.worktreeInfo || child.spec.worktreeInfo.borrowed === true)
+      return false;
+    return (
+      lifecycleDecision({
+        type: "goalKeepsWorktree",
+        evidence: await this.goalEvidence(group, child, entryId, false),
+      }) !== false
     );
   }
   /** Pi has exited, or its launch never let it run. */
@@ -4767,11 +4842,11 @@ export class TuiNativeManager {
                 id: `${g.id}:${c.childId}:${event.sequence}`,
                 child_id: c.childId,
                 displayName: this.canonicalTitle(c),
-                message:
-                  String(data.message ?? "") +
-                  (c.spec.assignedGoal?.backend === "pi-auto" && data.requires_guidance === true
-                    ? " For a landing request, apply and publish the Draft, then register the PR."
-                    : ""),
+                message: String(data.message ?? ""),
+                ...(c.spec.assignedGoal?.backend === "pi-auto" &&
+                (data.requires_guidance === true || data.wake_parent === true)
+                  ? { owner_steps: piAutoLandingSteps(c.spec.assignedGoal.entryId) }
+                  : {}),
                 requires_guidance: data.requires_guidance === true,
                 ...(data.wake_parent === true ? { wake_parent: true } : {}),
                 through_sequence: event.sequence,
@@ -4858,12 +4933,21 @@ export class TuiNativeManager {
       }
     }
     if (admission() !== "observeProcessDeath" || this.cancellationPending(c)) return;
+    const sealedStop =
+      active(c) &&
+      (!observationOnly || this.ownsObserverLease(g.owner)) &&
+      (await this.piAutoGoalStoppedSealed(g, c));
+    if (admission() !== "observeProcessDeath" || this.cancellationPending(c)) return;
     this.confirmLaunch(g, c, true, observationOnly, project);
     const evidence =
       active(c) && !c.spec.assignedGoal ? this.readRetainedSettlement(g, c, true) : null;
     project((fresh, target) => {
       if (admission(target) !== "observeProcessDeath" || this.cancellationPending(target)) return;
       target.stalledJobs = [];
+      // A Pi Auto Goal worker exits by itself once its Goal stopped and its VM sealed the Draft.
+      // That stop is what Pause asked for, so it settles the worker as a native stop does.
+      if (sealedStop && active(target))
+        publishLifecycleControl(target, fresh, { type: "publishCancellation", cancelled: true });
       const wasActive = active(target);
       const retainedSettled =
         wasActive &&
@@ -4892,6 +4976,24 @@ export class TuiNativeManager {
         target.exited = finalized.exited;
       }
     }, workerEpoch);
+  }
+  /** Whether a gone Pi Auto Goal worker stopped its VM and sealed its Draft. Only the harness
+   * receipt bound to this exact attempt and worker epoch counts, read through its pinned worker. */
+  private async piAutoGoalStoppedSealed(g: Group, c: Child): Promise<boolean> {
+    const m = this.manifest(c);
+    const assignment = m?.assignedGoal;
+    if (!m?.piAutoGoal || assignment?.backend !== "pi-auto" || c.attempt === undefined)
+      return false;
+    const child: DelegatedGoalChild = {
+      taskId: c.taskId,
+      childId: c.childId,
+      jobId: g.id,
+      attempt: c.attempt,
+      backend: "pi-auto",
+      piAutoWorkerBin: assignment.piAutoWorkerBin,
+      repos: assignment.repos,
+    };
+    return await this.piAuto.stoppedSealed(g.owner, child, assignment.entryId);
   }
   /** Starts the next attempt of a task whose current attempt can no longer run. That attempt's
    * worktree lease passes to the new one. */
@@ -5595,8 +5697,13 @@ export class TuiNativeManager {
     c.terminalNotificationFailure = state.failure;
   }
   /** A refresh the caller needs. It fails with a plain error instead of waiting forever. */
-  private boundedRefresh(owner: string, what: string, target?: Group): Promise<void> {
-    return withDeadline(this.refresh(owner, target), BOUNDED_REFRESH_MS, {
+  private boundedRefresh(
+    owner: string,
+    what: string,
+    target?: Group,
+    ms = BOUNDED_REFRESH_MS,
+  ): Promise<void> {
+    return withDeadline(this.refresh(owner, target), ms, {
       what,
       action: "Another worker operation holds the queue. Check subagent operation=list and retry.",
     });
@@ -6539,10 +6646,7 @@ export class TuiNativeManager {
       (child) => child.childId === params.child_id || child.taskId === params.task_id,
     );
     if (!c) throw new Error("Descendant prompt requires an exact child_id or task_id");
-    if (
-      this.disposition() !== (g.launchMode === "guard-only" ? "guard-only" : "native") ||
-      !this.ready()
-    )
+    if (this.disposition() !== launchModeDisposition(g.launchMode) || !this.ready())
       throw new Error("Current authority does not permit native child prompts");
     const m = c.reaped || c.state === "pending" ? undefined : this.manifest(c);
     if (!m || (await this.tmux.inspect(m)).dead)
@@ -7334,6 +7438,7 @@ export class TuiNativeManager {
           c.forceStopProof = stopProof;
         }
       } else await stopWorkerScope(m);
+      await this.tmux.cleanupBrokeredJobs(m, { keepAdopted: true });
       publishLifecycleControl(c, g, { type: "publishExit", exited: true });
       this.save(g);
       return;
@@ -7681,7 +7786,18 @@ export class TuiNativeManager {
     this.loadRetainedGoal(owner, ref);
     const group = this.owned(owner, ref.jobId);
     if (!group) throw new Error("Managed Goal worker group is unavailable");
-    await this.boundedRefresh(owner, "Waiting for the Goal worker to start", group);
+    if (ref.backend !== "pi-auto")
+      await this.boundedRefresh(owner, "Waiting for the Goal worker to start", group);
+    else
+      try {
+        await this.boundedRefresh(owner, "The Pi Auto VM", group, PI_AUTO_GOAL_REFRESH_MS);
+      } catch (error) {
+        if (!(error instanceof DeadlineError)) throw error;
+        throw new Error(
+          `The Pi Auto VM did not become ready within ${PI_AUTO_GOAL_REFRESH_MS / 60_000} ` +
+            "minutes. Its Goal did not start.",
+        );
+      }
     const child = group.children.find(
       (child) =>
         child.childId === ref.childId &&
@@ -7739,6 +7855,7 @@ export class TuiNativeManager {
       });
       if (processDecision === "exitWorker") await this.exitIdleWorker(m);
       else await stopWorkerScope(m);
+      await this.tmux.cleanupBrokeredJobs(m, { keepAdopted: true });
       publishLifecycleControl(c, g, { type: "publishExit", exited: true });
     } catch (error) {
       this.recordObservationError(c, String(error).slice(0, 300));
@@ -10310,8 +10427,7 @@ export class TuiNativeManager {
       this.piAutoControllerReady();
     if (
       !piAutoController &&
-      (this.disposition() !== (g.launchMode === "guard-only" ? "guard-only" : "native") ||
-        !this.ready())
+      (this.disposition() !== launchModeDisposition(g.launchMode) || !this.ready())
     )
       throw new Error("Current authority does not permit native child prompts");
     const m = this.manifest(c);

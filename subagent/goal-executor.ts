@@ -19,6 +19,41 @@ import { DelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
 import type { GoalRecord, GoalPr, PrEvent } from "../shared/goal-state.ts";
 import type { FinalRepositoryResult } from "./pi-auto-goal-receipt.ts";
 
+/** The PRs a finished Pi Auto Draft needs. A changed, applied repository on a forge needs a PR
+ * for its branch and result. A repository whose pinned origin has no forge gets no PR, so its
+ * harness receipt must show that Pi Auto pushed it instead. */
+export function requiredPiAutoPrs(
+  repositories: readonly FinalRepositoryResult[],
+  origins: readonly GoalOriginBinding[],
+): Array<{ forgeRepository: string; branch: string; headSha: string }> {
+  return repositories.flatMap((repo) => {
+    const origin = origins.find((binding) => binding.repository === repo.repository);
+    if (
+      !origin ||
+      origin.name !== repo.name ||
+      origin.assigned_branch !== repo.assigned_branch ||
+      origin.forgeRepository !== repo.forgeRepository
+    )
+      throw new Error("Applied repository changed its pinned Goal origin");
+    const changed = repo.result_commit !== origin.baseline_commit;
+    if (!changed || (repo.intent !== "applied" && repo.intent !== "unchanged")) return [];
+    if (origin.forgeRepository)
+      return [
+        {
+          forgeRepository: origin.forgeRepository,
+          branch: origin.assigned_branch,
+          headSha: repo.result_commit,
+        },
+      ];
+    if (repo.intent !== "applied" || repo.published !== true)
+      throw new Error(
+        `${repo.name} has no forge, so it has no PR. Publish its Draft from a host terminal ` +
+          "with pi-auto publish before completing the Goal.",
+      );
+    return [];
+  });
+}
+
 export type ChildGoalSnapshot = {
   goalId: string;
   activationId?: string;
@@ -83,10 +118,15 @@ export function createDelegatedGoalExecutor(options: {
     preflightPreparation?: unknown,
     cwd?: string,
   ): Promise<DelegatedGoalChild>;
-  /** Wait until the launched attempt's worker is ready, then return its handle. */
+  /** Return the launched attempt's handle. A native attempt and a Pi Auto attempt without
+   * awaitReady wait until the worker is ready first. */
   attach(entry: Readonly<DelegatedGoalEntry>, child: DelegatedGoalChild): Promise<GoalChildHandle>;
+  /** Wait until a launched Pi Auto attempt's worker is ready. It runs outside the operation
+   * lane, because a Pi Auto MicroVM takes minutes to boot. Native attempts don't use it. */
+  awaitReady?(entry: Readonly<DelegatedGoalEntry>, child: DelegatedGoalChild): Promise<void>;
   /** Selects only new attempts; Resume is pinned to the retained child discriminator. */
   selectBackend?(): "native" | "pi-auto";
+  hasLocalAuthenticatedFullBridge?(): boolean;
   preparePiAutoStart?(entry: Readonly<DelegatedGoalEntry>): Promise<GoalOriginBinding[]>;
   preparePiAutoResume?(
     entry: Readonly<DelegatedGoalEntry>,
@@ -144,6 +184,13 @@ export function createDelegatedGoalExecutor(options: {
     }
   >();
   const restorationFailures = new Map<string, string>();
+  /** Activations waiting for their worker outside the lane. Pause cancels one, and then its
+   * worker is stopped instead of bound. */
+  const pendingActivations = new Map<string, { cancelled: boolean }>();
+  const cancelActivation = (entry: Readonly<DelegatedGoalEntry>) => {
+    const pending = pendingActivations.get(entry.id);
+    if (pending) pending.cancelled = true;
+  };
   /** Why a ready worker of this runtime refused to run its Goal. */
   const startFailures = new Map<string, string>();
   const freeze = <T>(value: T): T => {
@@ -211,7 +258,9 @@ export function createDelegatedGoalExecutor(options: {
     return snapshot;
   };
   async function recover(entry: Readonly<DelegatedGoalEntry>) {
-    if (!entry.child || bindings.has(entry.id) || !options.recover) return;
+    // A worker that is still starting has nothing to recover yet.
+    if (!entry.child || bindings.has(entry.id) || pendingActivations.has(entry.id)) return;
+    if (!options.recover) return;
     const handle = await options.recover(entry);
     if (!handle) return;
     const id = handle.identity,
@@ -392,7 +441,13 @@ export function createDelegatedGoalExecutor(options: {
       let restored = resume
         ? validate(await handle.observe(), previous?.goalId, previous?.last.activationId)
         : undefined;
-      if (restored && restored.status !== "complete") {
+      // A Pi Auto worker exits once its Goal settles, so one whose Goal is already stopped never
+      // ran this activation. Pausing it would end the worker Resume just launched.
+      const freshPiAuto =
+        handle.backend === "pi-auto" &&
+        restored?.status !== "active" &&
+        restored?.executionStopped === true;
+      if (restored && restored.status !== "complete" && !freshPiAuto) {
         // The previous execution is verified stopped above. The fresh worker can
         // still be busy: a cancelled or lost coordinator never paused its goal,
         // or startup messages are running. Pausing stops that run in this fresh
@@ -460,6 +515,12 @@ export function createDelegatedGoalExecutor(options: {
   }
   async function verifyStopped(entry: Readonly<DelegatedGoalEntry>): Promise<void> {
     if (!entry.child) return;
+    // Its worker can't be stopped before it is ready. A cancelled activation stops it then.
+    if (pendingActivations.has(entry.id))
+      throw new Error(
+        "The Goal worker is still starting. Its Goal won't start once it is paused, and the " +
+          "worker stops when it is ready. Pause again after that.",
+      );
     await recover(entry);
     if (bindings.has(entry.id)) {
       if (!binding(entry).stopped) throw new Error("Dedicated goal execution is not stopped");
@@ -482,6 +543,7 @@ export function createDelegatedGoalExecutor(options: {
   }
   return {
     sessionId: options.sessionId,
+    hasLocalAuthenticatedFullBridge: options.hasLocalAuthenticatedFullBridge,
     executionAvailable: (entry?: Readonly<DelegatedGoalEntry>) => {
       if (entry && restorationFailures.has(entry.id)) return false;
       return (
@@ -505,7 +567,10 @@ export function createDelegatedGoalExecutor(options: {
       if (bindings.has(entry.id)) binding(entry);
       return freeze(structuredClone(view));
     },
-    verifyStopped: (entry: Readonly<DelegatedGoalEntry>) => serialize(() => verifyStopped(entry)),
+    verifyStopped: (entry: Readonly<DelegatedGoalEntry>) => {
+      cancelActivation(entry);
+      return serialize(() => verifyStopped(entry));
+    },
     findLaunch: (entry: Readonly<DelegatedGoalEntry>) =>
       serialize(async () => {
         if (!options.findLaunch) throw new Error("The Goal coordinator inventory is unavailable");
@@ -595,26 +660,7 @@ export function createDelegatedGoalExecutor(options: {
         const origins = entry.originBindings;
         if (!origins?.length || origins.length !== result.repositories.length)
           throw new Error("Original Pi Auto Goal repository origins are unavailable");
-        const requiredPrs = result.repositories.flatMap((repo) => {
-          const origin = origins.find((binding) => binding.repository === repo.repository);
-          if (
-            !origin ||
-            origin.name !== repo.name ||
-            origin.assigned_branch !== repo.assigned_branch ||
-            origin.forgeRepository !== repo.forgeRepository
-          )
-            throw new Error("Applied repository changed its pinned Goal origin");
-          return ["applied", "unchanged"].includes(repo.intent) &&
-            repo.result_commit !== origin.baseline_commit
-            ? [
-                {
-                  forgeRepository: repo.forgeRepository ?? "",
-                  branch: origin.assigned_branch,
-                  headSha: repo.result_commit,
-                },
-              ]
-            : [];
-        });
+        const requiredPrs = requiredPiAutoPrs(result.repositories, origins);
         return { requiresPrs: requiredPrs.length > 0, requiredPrs };
       }),
     requiredPrs: (entry: Readonly<DelegatedGoalEntry>) =>
@@ -652,7 +698,10 @@ export function createDelegatedGoalExecutor(options: {
       }),
     // Edits are parent metadata only. The next explicit Resume synchronizes
     // that durable entry into the restored, paused engine before activation.
-    update: (entry: Readonly<DelegatedGoalEntry>) => serialize(() => verifyStopped(entry)),
+    update: (entry: Readonly<DelegatedGoalEntry>) => {
+      cancelActivation(entry);
+      return serialize(() => verifyStopped(entry));
+    },
     steer: (entry: Readonly<DelegatedGoalEntry>, message: string) =>
       serialize(async () => {
         if (entry.status !== "active" || !entry.child) return;
@@ -735,20 +784,73 @@ export function createDelegatedGoalExecutor(options: {
     activate: (entry: Readonly<DelegatedGoalEntry>, how: "start" | "resume" | "restore") => {
       const exact = structuredClone(entry);
       const child = structuredClone(exact.child!);
-      void serialize(async () => {
-        if (how !== "restore")
-          return attach(
-            exact,
-            child,
-            how === "resume",
-            how === "resume" ? bindings.get(exact.id) : undefined,
-          );
-        if (bindings.has(exact.id) || !options.attemptStatus) return;
-        const status = await options.attemptStatus(exact);
-        // A first attempt that never reported a Goal still has to start it.
-        if (status.live)
-          await attach(exact, child, status.goal !== null || child.attempt > 1, undefined, true);
-      }).catch((error) => restorationFailures.set(exact.id, errorText(error)));
+      // Only a Pi Auto MicroVM waits outside the lane. A native worker waits in the lane, so a
+      // Pause queued behind it pauses the started Goal.
+      const awaitReady = child.backend === "pi-auto" ? options.awaitReady : undefined;
+      if (!awaitReady) {
+        void serialize(async () => {
+          if (how !== "restore")
+            return attach(
+              exact,
+              child,
+              how === "resume",
+              how === "resume" ? bindings.get(exact.id) : undefined,
+            );
+          if (bindings.has(exact.id) || !options.attemptStatus) return;
+          const status = await options.attemptStatus(exact);
+          // A first attempt that never reported a Goal still has to start it.
+          if (status.live)
+            await attach(exact, child, status.goal !== null || child.attempt > 1, undefined, true);
+        }).catch((error) => restorationFailures.set(exact.id, errorText(error)));
+        return;
+      }
+      // A restore leaves an activation that is still waiting for its worker alone.
+      if (how === "restore" && pendingActivations.has(exact.id)) return;
+      const pending = { cancelled: false };
+      if (how !== "restore") pendingActivations.set(exact.id, pending);
+      const current = () => pendingActivations.get(exact.id) === pending && !pending.cancelled;
+      void (async () => {
+        let resume = how === "resume";
+        if (how === "restore") {
+          const status = await serialize(async () => {
+            if (bindings.has(exact.id) || pendingActivations.has(exact.id)) return null;
+            if (!options.attemptStatus) return null;
+            const status = await options.attemptStatus(exact);
+            if (status.live) pendingActivations.set(exact.id, pending);
+            return status;
+          });
+          if (!status?.live) return;
+          resume = status.goal !== null || child.attempt > 1;
+        }
+        // The wait runs outside the lane, so a booting Pi Auto MicroVM doesn't hold up other
+        // operations and Goals. The Goal is bound in the lane once its worker is ready.
+        try {
+          await awaitReady(exact, child);
+        } catch (error) {
+          await serialize(async () => {
+            if (current()) startFailures.set(exact.id, errorText(error));
+          });
+          return;
+        }
+        await serialize(async () => {
+          if (current())
+            return attach(
+              exact,
+              child,
+              resume,
+              how === "resume" ? bindings.get(exact.id) : undefined,
+              how === "restore",
+            );
+          if (pendingActivations.get(exact.id) !== pending) return;
+          // Paused while it waited. Its worker must not run the Goal, so it is stopped.
+          const handle = await options.attach(structuredClone(exact), structuredClone(child));
+          await handle.stop();
+        });
+      })()
+        .catch((error) => restorationFailures.set(exact.id, errorText(error)))
+        .finally(() => {
+          if (pendingActivations.get(exact.id) === pending) pendingActivations.delete(exact.id);
+        });
     },
     start: (
       entry: Readonly<DelegatedGoalEntry>,
@@ -798,8 +900,9 @@ export function createDelegatedGoalExecutor(options: {
             : (options.selectBackend?.() ?? "native");
         await runPreflight(preflightEntry, action, backend, previous, cwd);
       }),
-    pause: (entry: Readonly<DelegatedGoalEntry>) =>
-      serialize(async () => {
+    pause: (entry: Readonly<DelegatedGoalEntry>) => {
+      cancelActivation(entry);
+      return serialize(async () => {
         await recover(entry);
         if (!bindings.has(entry.id)) {
           await verifyStopped(entry);
@@ -826,9 +929,13 @@ export function createDelegatedGoalExecutor(options: {
         restorationFailures.delete(entry.id);
         b.last = structuredClone(snapshot);
         return structuredClone(b.last);
-      }),
+      });
+    },
     observe: (entry: Readonly<DelegatedGoalEntry>) =>
       serialize(async () => {
+        // A worker that is still booting has not started its Goal yet.
+        if (pendingActivations.get(entry.id)?.cancelled === false)
+          return { status: "active" as const, executionStopped: false };
         // An attempt whose Goal never started is blocked. Its stop counts only when proven.
         const failure =
           entry.child && !bindings.has(entry.id)

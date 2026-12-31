@@ -10,6 +10,8 @@ export type QuietUpdate = {
   displayName?: string;
   message?: string;
   requires_guidance?: boolean;
+  /** Steps Pi gives the parent for this update. Harness text, never the worker's. */
+  owner_steps?: string;
   /** Worker report or note that wakes the parent without entering guidance. */
   wake_parent?: boolean;
   stall?: JobStall;

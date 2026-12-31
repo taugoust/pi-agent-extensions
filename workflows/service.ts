@@ -17,6 +17,7 @@ import {
 } from "./worktree/git.js";
 import type { WorktreeSettingsRuntime } from "./worktree/settings.js";
 import type { GoalRuntime } from "./goal/runtime.js";
+import { piAutoCoordinatorEnabled } from "./goal/experimental-settings.ts";
 import type { GoalCommandController } from "./goal/commands.js";
 import type { DelegatedGoalEntry } from "./delegated-goal-contract.ts";
 import { createWorkflowGoals, GOAL_ACTIONS, uuid } from "./service-goals.ts";
@@ -526,7 +527,7 @@ export async function createWorkflowService(
     forgetLegacyGoalFromHumanUi: (
       ...args: Parameters<typeof catalog.forgetLegacyGoalFromHumanUi>
     ) => lifetime.run("forget-goal", () => catalog.forgetLegacyGoalFromHumanUi(...args)),
-    piAutoCoordinatorEnabled: () => runtime.settings.experimental?.piAutoCoordinator === true,
+    piAutoCoordinatorEnabled: () => piAutoCoordinatorEnabled(runtime.settings.experimental),
     startReadyGoals: catalog.startReadyGoals,
     hasOperation: () => !!operation || catalog.busy,
     refreshContext(next: ExtensionContext) {
