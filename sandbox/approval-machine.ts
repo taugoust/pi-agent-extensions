@@ -201,7 +201,7 @@ export function step<Client, Token>(
         if (event.egress) next.egressApprovalIds.add(event.id);
       }
       next.pendingIds.add(event.id);
-      pendingChanged(1);
+      pendingChanged(next.pendingIds.size - state.pendingIds.size);
       result.route = "auto";
       break;
     case "snapshot": {
@@ -265,9 +265,11 @@ export function step<Client, Token>(
       }
       break;
     case "human-finish":
-      // Human cleanup was unconditional, unlike classifier cleanup. Preserve that distinction.
-      next.promptAbortControllers.delete(event.id);
-      next.resolving.delete(event.id);
+      if (state.promptAbortControllers.get(event.id) === event.token) {
+        next.promptAbortControllers.delete(event.id);
+        next.resolving.delete(event.id);
+        if (state.pendingIds.has(event.id)) next.seenApprovals.delete(event.id);
+      }
       next.approvalFlights.delete(event.token);
       break;
     case "auto-route":
