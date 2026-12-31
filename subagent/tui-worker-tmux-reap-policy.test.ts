@@ -602,7 +602,9 @@ test("dead worker cleanup drops a finished adopted record without owner actions"
       }),
     );
     await f.tmux.reap(f.manifest);
-    assert.equal(f.calls.includes("kill-pane"), false);
+    // The worker's own pane goes; the adopted job's pane and process are never acted on.
+    assert.equal(f.calls.includes(`reap:${f.id}`), false);
+    assert.equal(f.calls.includes(`cancel:${f.id}`), false);
     assert.equal(await f.jobs.exists(f.jobs.jobDir(f.id)), false);
   } finally {
     delete process.env.PI_CODING_AGENT_DIR;
