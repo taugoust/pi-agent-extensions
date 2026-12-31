@@ -147,6 +147,16 @@ test("parent job identity uses the exact native child and its physical checkout"
       { attempt: 2 },
     ])
       assert.throws(() => f.manager.parentJobIdentity({ ...scope, ...change }));
+    const hc = {
+      backend: "hc",
+      socketPath: "/tmp/hc.sock",
+      paneId: "p1",
+      ownershipNonce: "a".repeat(64),
+      windowId: "w1",
+      herdr: { socketPath: "/tmp/herdr.sock", workspaceId: "ws1", paneId: "hp1" },
+    };
+    store.writeManifest({ ...m, execution: "hc", placement: hc } as any);
+    assert.throws(() => f.manager.parentJobIdentity(scope));
     store.writeManifest({ ...m, activityCwd: tmpdir() });
     c.activityCwd = tmpdir();
     assert.throws(() => f.manager.parentJobIdentity(scope));

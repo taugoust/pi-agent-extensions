@@ -75,7 +75,8 @@ import {
 
 const MAX_COMMAND_BYTES = 32 * 1024;
 const MAX_ENVIRONMENT_BYTES = 1024 * 1024;
-const MAX_OUTPUT_BYTES = 50 * 1024;
+export const MAX_OUTPUT_BYTES = 50 * 1024;
+export const STREAM_TAIL_BYTES = 16 * 1024;
 const MAX_OUTPUT_LINES = 2000;
 const MAX_RUNNING = 64;
 const MAX_RUNNING_PER_CWD = 32;
@@ -1920,7 +1921,7 @@ export class BackgroundJobManager {
             const current = await file.stat();
             if (!current.isFile() || current.size > 1024 * 1024)
               return { available: false as const, text: "" };
-            const limit = 16 * 1024,
+            const limit = STREAM_TAIL_BYTES,
               offset = Math.max(0, current.size - limit);
             const buffer = Buffer.alloc(Math.min(current.size, limit));
             const { bytesRead } = await file.read(buffer, 0, buffer.length, offset);
