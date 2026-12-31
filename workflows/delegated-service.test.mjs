@@ -88,19 +88,9 @@ function deferred() {
   });
   return { promise, resolve };
 }
-async function bounded(promise) {
-  let timer;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(Error("Goal control blocked by discovery")), 4000);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
+// A control settling while discovery is still held proves it isn't blocked. A blocked control
+// never settles and fails at the per-test timeout. No wall-clock race on a busy builder (#1277).
+const bounded = (promise) => promise;
 function workflowSettled(lifetime) {
   const run = lifetime.run;
   let pending = Promise.resolve();
