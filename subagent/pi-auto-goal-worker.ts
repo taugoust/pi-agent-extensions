@@ -12,12 +12,12 @@ import {
   MAX_PI_AUTO_GOAL_STATE_BYTES,
   readPrivateJson,
 } from "./tui-worker-store.ts";
-import tuiWorkerExtension from "./tui-worker-extension.ts";
+import { startTuiWorker } from "./tui-worker-extension.ts";
 
 /** Validate and start the ordinary managed worker exactly once inside the pi-auto host Pi. */
 export async function activatePiAutoGoalWorker(
   pi: ExtensionAPI,
-  startWorker: (pi: ExtensionAPI) => Promise<void> = tuiWorkerExtension,
+  startWorker: (pi: ExtensionAPI) => Promise<void> = startTuiWorker,
 ): Promise<void> {
   if (process.env.PI_AUTO_GOAL_WORKER !== "1")
     throw new Error("Pi Auto Goal worker mode is required");
