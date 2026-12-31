@@ -2615,7 +2615,11 @@ export class BackgroundJobManager {
   async reapExpired(id: string, now: number, retentionMs: number): Promise<void> {
     // Most records are unread. Avoid serial lock churn on every polling tick;
     // this is only a hint, and the authoritative timestamp is checked below.
-    const candidate = await this.store.readRetrieved(id);
+    const cancelPath = join(this.store.jobDir(id), "cancel-requested");
+    // A job its owner cancelled is never read. Its owner's cancel answers it instead.
+    const candidate =
+      (await this.store.readRetrieved(id)) ??
+      ((await this.store.exists(cancelPath)) ? 0 : undefined);
     const hint = completionStep(
       { kind: "retention", phase: "retrieved" },
       { type: "retention-due", retrieved: candidate, now, retentionMs },
@@ -2624,7 +2628,11 @@ export class BackgroundJobManager {
     await this.withDestructiveLock(id, async () => {
       const record = await this.get(id);
       // This timestamp must be observed under the destructive lock, not reused from the hint.
-      const retrieved = await this.store.readRetrieved(id);
+      const retrieved =
+        (await this.store.readRetrieved(id)) ??
+        (record.result?.status === "cancelled" && (await this.store.exists(cancelPath))
+          ? Date.parse(record.result.finishedAt)
+          : undefined);
       const decision = completionStep(
         { kind: "retention", phase: "retrieved" },
         {
