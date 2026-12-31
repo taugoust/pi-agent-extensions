@@ -694,8 +694,7 @@ const piAutoLandingNote = (goalId: string) =>
   "instruction, and the coordinator can't do it for you. Pause the Goal with goal_manage. " +
   'Run subagent with mode:"draft" and the draft_id from the pause result, first with ' +
   'action:"review", then "apply", then "publish". Register the PR that publish prints with ' +
-  'goal_manage action:"pr". Then mark the checklist steps the landing finished as completed ' +
-  "with goal_manage update. Don't resume it. Pi follows the PR and completes the Goal once " +
+  'goal_manage action:"pr". Don\'t resume it. Pi follows the PR and completes the Goal once ' +
   "it merged with green CI.";
 const safelyRetainedGroup = (group: Group) =>
   group.reaping !== true &&

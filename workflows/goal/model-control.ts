@@ -266,8 +266,8 @@ function savedGoalOutput(action: string, result: any): string {
     return JSON.stringify({
       ...result,
       message:
-        "Mark the checklist steps the landing finished as completed with goal_manage update. " +
-        "Pi follows the PR and completes the Goal once it merged with green CI.",
+        "Pi follows the PR and completes the Goal once it merged with green CI. " +
+        "Don't resume it.",
     });
   if (action !== "create") return JSON.stringify(result);
   const goalId = result.goal.id;
@@ -294,7 +294,7 @@ export const PI_AUTO_SAVED_GOAL_GUIDELINE =
   "Don't do that work yourself in this checkout. Its coordinator can't push, so you land its " +
   "work as the owner when it asks, without a new user instruction. Pause the Goal, run subagent " +
   'with mode:"draft" and its draft_id for review, apply and publish, register the PR with ' +
-  'goal_manage action:"pr" and mark the landing steps completed.';
+  'goal_manage action:"pr". Pi then follows the PR and completes the Goal.';
 export const PI_AUTO_CURRENT_GOAL_BLOCK =
   "Goals here are saved Pi Auto Goals. Create it with goal_manage scope saved, action create, " +
   "then start it. update_progress create is off while the Pi Auto default is on.";
