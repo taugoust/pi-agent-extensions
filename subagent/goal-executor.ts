@@ -223,7 +223,9 @@ export function createDelegatedGoalExecutor(options: {
     return snapshot;
   };
   async function recover(entry: Readonly<DelegatedGoalEntry>) {
-    if (!entry.child || bindings.has(entry.id) || !options.recover) return;
+    // A worker that is still starting has nothing to recover yet.
+    if (!entry.child || bindings.has(entry.id) || pendingActivations.has(entry.id)) return;
+    if (!options.recover) return;
     const handle = await options.recover(entry);
     if (!handle) return;
     const id = handle.identity,
@@ -472,6 +474,12 @@ export function createDelegatedGoalExecutor(options: {
   }
   async function verifyStopped(entry: Readonly<DelegatedGoalEntry>): Promise<void> {
     if (!entry.child) return;
+    // Its worker can't be stopped before it is ready. A cancelled activation stops it then.
+    if (pendingActivations.has(entry.id))
+      throw new Error(
+        "The Goal worker is still starting. Its Goal won't start once it is paused, and the " +
+          "worker stops when it is ready. Pause again after that.",
+      );
     await recover(entry);
     if (bindings.has(entry.id)) {
       if (!binding(entry).stopped) throw new Error("Dedicated goal execution is not stopped");
@@ -871,12 +879,6 @@ export function createDelegatedGoalExecutor(options: {
     pause: (entry: Readonly<DelegatedGoalEntry>) => {
       cancelActivation(entry);
       return serialize(async () => {
-        // Its worker can't be stopped before it is ready. The cancelled activation stops it then.
-        if (pendingActivations.has(entry.id))
-          throw new Error(
-            "The Goal worker is still starting. Its Goal won't start, and the worker stops once " +
-              "it is ready. Pause again after that.",
-          );
         await recover(entry);
         if (!bindings.has(entry.id)) {
           await verifyStopped(entry);
