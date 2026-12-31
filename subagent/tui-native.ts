@@ -335,6 +335,7 @@ import {
   validateRetainedConversationFile,
 } from "./retained-conversation.ts";
 import { validateLiveEvents, validateLiveStatus } from "./live-conversation.ts";
+import { backgroundJobStartToken } from "./process-identity.ts";
 import { QUIET_STATE_RECEIPT_CUSTOM_TYPE } from "../shared/quiet-state.ts";
 import type { QuietUpdate } from "../shared/quiet-state-contract.ts";
 import type {
@@ -1638,7 +1639,7 @@ export class TuiNativeManager {
           : {
               ...m.placement,
               panePid: m.panePid!,
-              paneStartToken: m.paneProcessToken!,
+              paneStartToken: backgroundJobStartToken(m.panePid!, m.paneProcessToken!),
             },
     };
   }

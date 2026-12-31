@@ -112,7 +112,7 @@ test("parent job identity uses the exact native child and its physical checkout"
       ...store.readManifest(),
       launchMode: "agentsh-child" as const,
       panePid: 123,
-      paneProcessToken: "fixture-token",
+      paneProcessToken: "123:456",
     };
     const scope = { ...m, ownerRuntimeEpoch: "runtime" };
     assert.throws(() => f.manager.parentJobIdentity(scope));
@@ -121,7 +121,8 @@ test("parent job identity uses the exact native child and its physical checkout"
       sessionId: f.owner,
       childId: m.childId,
       cwd: f.root,
-      placement: { ...m.placement, panePid: 123, paneStartToken: "fixture-token" },
+      // The background-job placement check compares shared/process-identity tokens.
+      placement: { ...m.placement, panePid: 123, paneStartToken: "linux-proc:456" },
     });
     const offered: string[] = [];
     const worker = new TuiWorkerServer(store, {
