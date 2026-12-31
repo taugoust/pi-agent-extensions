@@ -82,7 +82,8 @@ key.
   HTTP: Codex routing to children, own choices and follow-parent, history restore, cold resume,
   rejection of `openai` and missing-provider requests, preservation of a legacy `providers.openai`
   section, and the fail-closed non-Codex parent case. It also runs
-  `tests/account-managed-auth.test.mjs`.
+  `tests/account-managed-auth.test.mjs` and `tests/openai-accounts-cross-provider-reload.test.mjs`,
+  which reloads workers whose model is on another provider than their parent's.
 - `checks.<system>.openai-accounts-module` and `checks.<system>.session-routing` cover the module
   wiring and routing files.
 - `tests/openai-accounts-*.mjs` and `tests/session-routing-sdk.mjs` use the Pi SDK and need

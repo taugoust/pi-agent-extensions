@@ -45,6 +45,7 @@ function fixture(t: any) {
       { provider, id: "small", api: "fixture" },
     ]),
   );
+  models.set("claude-bridge/large", { provider: "claude-bridge", id: "large", api: "fixture" });
   const ctx: any = {
     model: models.get("openai/small"),
     sessionManager: { getSessionId: () => "child" },
@@ -82,8 +83,24 @@ test(
   },
 );
 
+test("a worker model on another provider than its parent's survives reload", async (t) => {
+  const f = fixture(t);
+  const role = f.models.get("claude-bridge/large");
+  f.ctx.model = role;
+  f.publish("claude-bridge", 1);
+  (await installSessionFollower(f.pi, f.ctx))();
+  // The parent moves to a provider that has no such model. The worker keeps its own.
+  f.publish("openai-codex", 2);
+  (await installSessionFollower(f.pi, f.ctx))();
+  assert.equal(f.ctx.model, role);
+  // The worker's own model must still exist on its own provider.
+  f.models.delete("claude-bridge/large");
+  await assert.rejects(installSessionFollower(f.pi, f.ctx));
+});
+
 test("missing inherited physical role and virtual roles fail closed", async (t) => {
   const f = fixture(t);
+  f.ctx.model = f.models.get("openai-codex/small");
   let virtualRegistrations = 0;
   let modelChanges = 0;
   t.mock.method(f.pi, "registerVirtualModel", () => {

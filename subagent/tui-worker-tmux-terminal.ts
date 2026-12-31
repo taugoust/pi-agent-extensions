@@ -115,18 +115,29 @@ export class TmuxWorkerTerminal {
       if (group !== input.groupId) groupWindowId = undefined;
     }
     requestPane();
-    const created = groupWindowId
-      ? await this.backend.createPane(caller.socketPath, groupWindowId, {
+    const newWindow = () =>
+      this.backend.createContainer(caller.socketPath, caller.sessionId, {
+        cwd,
+        command: shell,
+        name: `pi-launch-${nonce}`,
+        renameTo: windowName,
+      });
+    let created;
+    if (groupWindowId) {
+      try {
+        created = await this.backend.createPane(caller.socketPath, groupWindowId, {
           cwd,
           command: shell,
           restorePreviousFocus: true,
-        })
-      : await this.backend.createContainer(caller.socketPath, caller.sessionId, {
-          cwd,
-          command: shell,
-          name: `pi-launch-${nonce}`,
-          renameTo: windowName,
         });
+      } catch (error) {
+        // A full group window must not fail the launch (#1126). The worker opens its own
+        // window, which present() tags with the same group.
+        if (!/no space for (?:a )?new pane/i.test(String(error))) throw error;
+        groupWindowId = undefined;
+        created = await newWindow();
+      }
+    } else created = await newWindow();
     processCreated();
     const { paneId, processId: panePid = NaN } = created;
     if (!/^%[0-9]+$/.test(paneId)) throw new Error("Invalid launched pane identity");

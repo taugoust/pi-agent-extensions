@@ -550,11 +550,47 @@ test("reap params cannot forge adopted-job confirmation even with force", async 
   }
 });
 
-test("dead worker cleanup keeps adopted jobs for explicit cleanup", async () => {
+test("dead worker cleanup keeps running adopted jobs for explicit cleanup", async () => {
+  // No result is published, so the adopted job is still running.
+  const f = await deadJobFixture(false);
+  try {
+    const { processStartToken } = await import("../background-job/tmux.ts");
+    const { stat, writeFile } = await import("node:fs/promises");
+    const metadata = await f.jobs.readMetadata(f.id);
+    const log = f.jobs.path(f.id, "output.log");
+    await writeFile(log, "", { flag: "a" });
+    const logStat = await stat(log);
+    // The observed process is this test, so the adopted job is still running.
+    await writeFile(
+      f.jobs.path(f.id, "metadata.json"),
+      JSON.stringify({
+        ...metadata,
+        observed: {
+          pid: process.pid,
+          startToken: await processStartToken(process.pid),
+          logPath: log,
+          logDevice: logStat.dev,
+          logInode: logStat.ino,
+        },
+      }),
+    );
+    await assert.rejects(f.tmux.reap(f.manifest));
+    assert.equal(f.calls.includes("kill-pane"), false);
+    assert.equal(await f.jobs.exists(f.jobs.jobDir(f.id)), true);
+  } finally {
+    delete process.env.PI_CODING_AGENT_DIR;
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
+test("dead worker cleanup drops a finished adopted record without owner actions", async () => {
   const f = await deadJobFixture(true);
   try {
-    const { writeFile } = await import("node:fs/promises");
+    const { stat, writeFile } = await import("node:fs/promises");
     const metadata = await f.jobs.readMetadata(f.id);
+    const log = f.jobs.path(f.id, "output.log");
+    const logStat = await stat(log);
+    // The observed process is gone, so the adopted job has ended and watches nothing.
     await writeFile(
       f.jobs.path(f.id, "metadata.json"),
       JSON.stringify({
@@ -562,15 +598,21 @@ test("dead worker cleanup keeps adopted jobs for explicit cleanup", async () => 
         observed: {
           pid: 2147483000,
           startToken: "2147483000:1",
-          logPath: f.jobs.path(f.id, "output.log"),
-          logDevice: 1,
-          logInode: 1,
+          logPath: log,
+          logDevice: logStat.dev,
+          logInode: logStat.ino,
         },
       }),
     );
-    await assert.rejects(f.tmux.reap(f.manifest));
-    assert.equal(f.calls.includes("kill-pane"), false);
-    assert.equal(await f.jobs.exists(f.jobs.jobDir(f.id)), true);
+    await f.tmux.reap(f.manifest);
+    // The worker's own pane goes; the adopted job's pane and process are never acted on.
+    assert.equal(f.calls.includes(`reap:${f.id}`), false);
+    assert.equal(f.calls.includes(`cancel:${f.id}`), false);
+    assert.equal(await f.jobs.exists(f.jobs.jobDir(f.id)), false);
+    // Its output is preserved with the reap evidence before its record goes.
+    const cleanup = JSON.parse(await readFile(f.store.path("dead-job-cleanup.json"), "utf8"));
+    const receipt: any = JSON.parse(await readFile(cleanup.artifact, "utf8"));
+    assert.equal(receipt.report.jobs[0].output, "retained output\n");
   } finally {
     delete process.env.PI_CODING_AGENT_DIR;
     await rm(f.root, { recursive: true, force: true });

@@ -190,6 +190,25 @@ try {
     "late reader recreated deleted metadata",
   );
 
+  // A job its owner cancelled is never read; the cancel starts its retention. An unread
+  // completed job, or a cancellation the owner never asked for, stays.
+  const finishedAt = new Date(Date.now() - OUTPUT_RETENTION_MS - 1000).toISOString();
+  const expiring = new BackgroundJobManager(store, { async reap() {} });
+  const cancelledId = await fixture(false);
+  await store.publishResult(cancelledId, { ...terminal, status: "cancelled", finishedAt });
+  await writeFile(join(store.jobDir(cancelledId), "cancel-requested"), "", { mode: 0o600 });
+  const unreadId = await fixture(false);
+  await store.publishResult(unreadId, { ...terminal, finishedAt });
+  const lostId = await fixture(false);
+  await store.publishResult(lostId, { ...terminal, status: "cancelled", finishedAt });
+  for (const job of [cancelledId, unreadId, lostId])
+    await expiring.reapExpired(job, Date.now(), OUTPUT_RETENTION_MS);
+  assert.equal(await store.exists(store.jobDir(cancelledId)), false);
+  assert.equal(await store.exists(store.jobDir(unreadId)), true);
+  assert.equal(await store.exists(store.jobDir(lostId)), true);
+  await store.remove(unreadId);
+  await store.remove(lostId);
+
   const transientRemovalId = await fixture();
   const originalRemoveOnce = store.removeOnce;
   let lateFileCreated = false;
