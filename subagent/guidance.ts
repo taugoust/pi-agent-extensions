@@ -1,5 +1,5 @@
 import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
-import { redactCommandLine, redactStrings } from "../shared/redact-command.ts";
+import { maskKnownSecrets, maskKnownSecretStrings } from "../shared/redact-command.ts";
 import { step, type Event } from "./guidance-machine.ts";
 import { createServer, createConnection, type Server, type Socket } from "node:net";
 import { chmodSync, existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -645,7 +645,9 @@ export class GuidanceBroker {
       revision: 1,
       createdAt: new Date().toISOString(),
       input:
-        frame.input.kind === "guidance" ? redactStrings(frame.input) : structuredClone(frame.input),
+        frame.input.kind === "guidance"
+          ? maskKnownSecretStrings(frame.input)
+          : structuredClone(frame.input),
       status: "pending",
     };
     const created = step(undefined, { type: "request", record });
@@ -752,7 +754,7 @@ export class GuidanceBroker {
       fingerprint: digest,
       answer:
         answer.kind === "guidance"
-          ? { ...answer, guidance: redactCommandLine(answer.guidance) }
+          ? { ...answer, guidance: maskKnownSecrets(answer.guidance) }
           : answer,
       answeredBy:
         answer.kind === "human"

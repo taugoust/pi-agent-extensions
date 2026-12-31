@@ -1,5 +1,5 @@
 import { constants, openSync, closeSync, readSync, writeFileSync, renameSync } from "node:fs";
-import { redactCommandLine } from "../shared/redact-command.ts";
+import { maskKnownSecrets } from "../shared/redact-command.ts";
 
 export type TaskOutcomeState = "delivered" | "partial" | "blocked" | "checkpointed";
 export type TaskOutcome = {
@@ -258,12 +258,12 @@ export function validateTaskOutcome(v: any, expected: string[] = []): TaskOutcom
   if (Buffer.byteLength(JSON.stringify(v)) > MAX_TASK_OUTCOME_BYTES)
     throw new Error("Outcome exceeds 128 KiB");
   const outcome = JSON.parse(JSON.stringify(v));
-  outcome.summary = redactCommandLine(outcome.summary);
+  outcome.summary = maskKnownSecrets(outcome.summary);
   for (const entry of outcome.acceptance)
-    if (entry.evidence !== undefined) entry.evidence = redactCommandLine(entry.evidence);
-  outcome.remaining = outcome.remaining.map(redactCommandLine);
+    if (entry.evidence !== undefined) entry.evidence = maskKnownSecrets(entry.evidence);
+  outcome.remaining = outcome.remaining.map(maskKnownSecrets);
   if (outcome.next_action !== undefined)
-    outcome.next_action = redactCommandLine(outcome.next_action);
+    outcome.next_action = maskKnownSecrets(outcome.next_action);
   // Continuation only means something on a partial outcome. Elsewhere it is ignored, not refused.
   if (outcome.state !== "partial") delete outcome.continuation;
   return outcome;

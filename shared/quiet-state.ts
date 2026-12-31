@@ -1,5 +1,5 @@
 import { readExtensionDefaults } from "./extension-defaults.js";
-import { redactCommandLine } from "./redact-command.ts";
+import { maskKnownSecrets, redactCommandLine } from "./redact-command.ts";
 import { sessionLifetime, type RuntimeLifetime } from "./runtime-lifetime.ts";
 import { handoffRuntime, receiveRuntime } from "./runtime-handoff.ts";
 import { setStatusIfChanged } from "./status-line.ts";
@@ -1953,7 +1953,7 @@ export function notifyParent(
     kind: "notification",
     id,
     child_id: childId,
-    message: redactCommandLine(params.message.trim()),
+    message: maskKnownSecrets(params.message.trim()),
     requires_guidance: params.requires_guidance === true,
   };
   const entries = (hub.ctx.sessionManager.getBranch?.() ?? []).filter(

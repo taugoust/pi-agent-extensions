@@ -5,7 +5,7 @@ import {
   type SubagentTerminal,
 } from "./subagent-terminal.js";
 import { sanitizedFailureStderr } from "../subagent/result-artifact.js";
-import { redactCommandLine } from "../shared/redact-command.ts";
+import { maskKnownSecrets } from "../shared/redact-command.ts";
 import {
   sanitizeSubagentToolArgs,
   truncateByBytes,
@@ -83,7 +83,7 @@ function byteLength(value: unknown): number {
 }
 
 function sanitizeCapsuleText(value: string): string {
-  return redactCommandLine(stripSubagentTerminalControls(value))
+  return maskKnownSecrets(stripSubagentTerminalControls(value))
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]")
     .replace(
       new RegExp(

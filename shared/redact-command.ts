@@ -90,6 +90,29 @@ const RULES: Array<[RegExp, string]> = [
 
 const SECRET_FLAG = new RegExp(`^${SECRET_OPTION}$`, "i");
 
+/**
+ * Replace registered secret values and their known encoded forms with ***. Everything else passes
+ * unchanged, so tool output, reports and messages keep their ordinary text.
+ */
+export function maskKnownSecrets(text: string): string {
+  let result = text;
+  for (const form of knownForms) result = result.replaceAll(form, "***");
+  for (const { cores, pattern } of knownPatterns)
+    if (cores.some((core) => result.includes(core))) result = result.replace(pattern, "***");
+  return result;
+}
+
+/** Apply maskKnownSecrets to every string in a JSON-like value without mutating it. */
+export function maskKnownSecretStrings<T>(value: T): T {
+  if (typeof value === "string") return maskKnownSecrets(value) as T;
+  if (Array.isArray(value)) return value.map(maskKnownSecretStrings) as T;
+  if (value && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, maskKnownSecretStrings(item)]),
+    ) as T;
+  return value;
+}
+
 export function redactStrings<T>(value: T): T {
   if (typeof value === "string") return redactCommandLine(value) as T;
   if (Array.isArray(value))
@@ -108,11 +131,9 @@ export function redactStrings<T>(value: T): T {
   return value;
 }
 
+/** Mask known secrets and secret-looking command-line arguments for approval and job displays. */
 export function redactCommandLine(text: string): string {
-  let result = text;
-  for (const form of knownForms) result = result.replaceAll(form, "***");
-  for (const { cores, pattern } of knownPatterns)
-    if (cores.some((core) => result.includes(core))) result = result.replace(pattern, "***");
+  let result = maskKnownSecrets(text);
   for (const [pattern, replacement] of RULES) result = result.replace(pattern, replacement);
   return result;
 }

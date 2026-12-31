@@ -10,7 +10,7 @@
 import { sandboxSetting } from "./settings.js";
 import { registerForgeTokenRedactions } from "../shared/forge-token-values.ts";
 import { redactToolResult } from "../shared/redact-tool-result.ts";
-import { redactCommandLine } from "../shared/redact-command.ts";
+import { maskKnownSecrets } from "../shared/redact-command.ts";
 import {
   initialState as initialWatchGrantState,
   step as stepWatchGrant,
@@ -1888,7 +1888,7 @@ function objectField(value: unknown): JsonObject | undefined {
 }
 
 function redactSensitiveText(value: string) {
-  return redactCommandLine(value)
+  return maskKnownSecrets(value)
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+\/-]+=*/gi, "$1 [REDACTED]")
     .replace(
       /([?&](?:access_token|api[_-]?key|key|token|secret|signature|sig|password)=)[^&#\s]*/gi,
@@ -5004,7 +5004,7 @@ function grantGuidance(kind: string, target: string, reason: string, state: Supe
 
 function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
   return {
-    maskKnownSecrets: redactCommandLine,
+    maskKnownSecrets,
     setExecutionTarget(target) {
       state.executionTarget = { ...target };
     },

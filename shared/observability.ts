@@ -1,6 +1,6 @@
 import { truncateUtf8 } from "./harness-readonly.ts";
 import { sanitizeTerminalText } from "./terminal-text.ts";
-import { redactCommandLine } from "./redact-command.ts";
+import { maskKnownSecrets } from "./redact-command.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 /** Read-only, session-owned UI data. Never credentials, message text, tool arguments or output. */
@@ -30,7 +30,7 @@ export type ObservabilityRegistry = {
 
 export const observations: ObservabilityRegistry = {
   protocol: 1,
-  maskKnownSecrets: redactCommandLine,
+  maskKnownSecrets,
 };
 
 export function registerObservation(

@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { redactCommandLine, redactStrings, registerKnownSecretValues } from "./redact-command.ts";
+import {
+  maskKnownSecrets,
+  redactCommandLine,
+  redactStrings,
+  registerKnownSecretValues,
+} from "./redact-command.ts";
+import { redactToolResult } from "./redact-tool-result.ts";
 import { parseForgeCredentials, registerForgeTokenRedactions } from "./forge-token-values.ts";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -130,14 +136,14 @@ test("startup registers both forge configs once with explicit CLI config overrid
     );
     const fresh = await import("./forge-token-values.ts?unexpected-read");
     mkdirSync(join(root, "bad", "hosts.yml"), { recursive: true });
-    assert.throws(
-      () =>
-        fresh.registerForgeTokenRedactions({
-          GH_CONFIG_DIR: join(root, "bad"),
-          GLAB_CONFIG_DIR: root,
-        }),
-      { code: "EISDIR" },
+    writeFileSync(join(root, "bad", "config.yml"), "token: startup/+bad=012");
+    assert.doesNotThrow(() =>
+      fresh.registerForgeTokenRedactions({
+        GH_CONFIG_DIR: join(root, "bad"),
+        GLAB_CONFIG_DIR: join(root, "bad"),
+      }),
     );
+    assert.equal(redactCommandLine("startup/+bad=012"), "***");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -164,6 +170,29 @@ test("registered secrets are masked in unpadded base64url at every byte offset",
       redactCommandLine(`output ${Buffer.from(prefix + token).toString("base64url")} end`),
       "output *** end",
     );
+});
+test("output masking hides registered secrets and leaves ordinary text unchanged", () => {
+  const token = "fixture-output/+token=4567";
+  registerKnownSecretValues([token]);
+  const ordinary = [
+    "## Basic usage",
+    "cc -pthread main.c",
+    "author=alice max_tokens=4096",
+    "authorization: string;",
+  ];
+  const text = [...ordinary, `token ${token}`, Buffer.from(token).toString("base64")].join("\n");
+  const expected = [...ordinary, "token ***", "***"].join("\n");
+  assert.equal(maskKnownSecrets(text), expected);
+  const masked = redactToolResult({
+    content: [{ type: "text", text }],
+    details: { lines: ordinary, argv: ["--password", "unregistered-value"], token },
+    structuredContent: { text },
+  });
+  assert.deepEqual(masked, {
+    content: [{ type: "text", text: expected }],
+    details: { lines: ordinary, argv: ["--password", "unregistered-value"], token: "***" },
+    structuredContent: { text: expected },
+  });
 });
 test("serialized budget includes escaping and rejects invalid limits", () => {
   const result = boundedToolResult({

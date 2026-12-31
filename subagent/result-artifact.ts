@@ -1,4 +1,4 @@
-import { redactCommandLine } from "../shared/redact-command.ts";
+import { maskKnownSecrets } from "../shared/redact-command.ts";
 
 export const MAX_RETAINED_SUBAGENT_REPORT_BYTES = 16 * 1024 * 1024;
 export const MAX_RETAINED_SUBAGENT_JOB_BYTES = 32 * 1024 * 1024;
@@ -63,7 +63,7 @@ function stripTerminalControls(value: string): string {
 
 function cleanText(value: unknown): string {
   if (typeof value !== "string") return "";
-  return redactCommandLine(stripTerminalControls(value))
+  return maskKnownSecrets(stripTerminalControls(value))
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]")
     .replace(

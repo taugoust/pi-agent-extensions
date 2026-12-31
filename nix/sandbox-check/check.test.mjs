@@ -1108,7 +1108,10 @@ process.stdin.on("end", () => {
           { type: "text", text: text === secret ? "***" : text },
           image,
         ]);
-        deepStrictEqual(result.details, { nested: ["***"], argv: ["--password", "***"] });
+        deepStrictEqual(result.details, {
+          nested: ["***"],
+          argv: ["--password", "unregistered-value"],
+        });
         deepStrictEqual(result.structuredContent, { value: "***" });
         deepStrictEqual([result.isError, result.content[1] === image], [true, true]);
       }
