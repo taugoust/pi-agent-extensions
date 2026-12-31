@@ -4482,7 +4482,8 @@ export class TuiNativeManager {
           job_id: g.id,
           displayName: this.canonicalTitle(c),
           state: "waiting-on-stalled-jobs",
-          wake_parent: true,
+          // A quiet job is often a healthy nix build: its CPU runs in the daemon, outside the
+          // job (#1056). The parent sees this when it looks; it is not woken for it.
           stalled_jobs: c.stalledJobs,
           message:
             "Worker is waiting only on stalled background jobs. " +
