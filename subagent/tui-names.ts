@@ -44,7 +44,11 @@ export function validateSubagentDisplayName(value: unknown): string | undefined 
   if (value === undefined) return undefined;
   const words =
     typeof value === "string"
-      ? value.replace(/[\p{Cc}\p{Cf}]/gu, " ").trim().split(/\s+/u).filter(Boolean)
+      ? value
+          .replace(/[\p{Cc}\p{Cf}]/gu, " ")
+          .trim()
+          .split(/\s+/u)
+          .filter(Boolean)
       : [];
   let result = "";
   for (const word of words.slice(0, 4)) {
@@ -52,8 +56,7 @@ export function validateSubagentDisplayName(value: unknown): string | undefined 
     if (next.length > SUBAGENT_DISPLAY_NAME_MAX_LENGTH) break;
     result = next;
   }
-  if (!result)
-    throw new Error("Subagent displayName must contain a word, at most 80 characters");
+  if (!result) throw new Error("Subagent displayName must contain a word, at most 80 characters");
   return result;
 }
 

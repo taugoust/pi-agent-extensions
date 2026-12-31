@@ -1943,10 +1943,14 @@ export default function backgroundJob(pi: ExtensionAPI) {
           }
           case "status": {
             const id = requireJobId(params);
-            const record = await service.get(id).catch((error) => {
+            const record = await service.get(id).catch(async (error) => {
               // A job this session saw, then auto-reaped after its output was read, is not an
-              // error to ask about again.
-              if (!(error instanceof BackgroundJobNotFoundError) || !reapedJobNames.has(id))
+              // error to ask about again. A job directory left without its record is not reaped.
+              if (
+                !(error instanceof BackgroundJobNotFoundError) ||
+                !reapedJobNames.has(id) ||
+                (await service.store.exists(service.store.jobDir(id)))
+              )
                 throw error;
               return undefined;
             });
@@ -2061,15 +2065,21 @@ export default function backgroundJob(pi: ExtensionAPI) {
             } catch (error) {
               if (!(error instanceof BackgroundJobNotFoundError)) throw error;
               // Reap is idempotent. A job already gone, usually auto-reaped after its output
-              // was read, needs nothing more.
-              response = toolResult("Job already reaped. Nothing to do.", {
-                action: params.action,
-                job_id: id,
-                ...(reapedJobNames.has(id) ? { name: reapedJobNames.get(id) } : {}),
-                error_code: error.code,
-                reaped: false,
-                already_reaped: true,
-              });
+              // was read, needs nothing more. A job directory left without its record is a
+              // broken job, not a reaped one, and stays an error.
+              const gone = !(await service.store.exists(service.store.jobDir(id)));
+              response = toolResult(
+                gone ? "Job already reaped. Nothing to do." : error.message,
+                {
+                  action: params.action,
+                  job_id: id,
+                  ...(reapedJobNames.has(id) ? { name: reapedJobNames.get(id) } : {}),
+                  error_code: error.code,
+                  reaped: false,
+                  ...(gone ? { already_reaped: true } : {}),
+                },
+                !gone,
+              );
             }
             break;
           }
