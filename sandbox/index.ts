@@ -3275,10 +3275,7 @@ export class RestSupervisorClient {
       await this.request("POST", `${path}/activate`, { capability: child.capability });
     } catch (error) {
       await revoke().catch((revokeError: unknown) => {
-        throw new AggregateError(
-          [error, revokeError],
-          "Native child activation failed and its capability was not revoked",
-        );
+        throw new AggregateError([error, revokeError], "Child activation and revocation failed");
       });
       throw error;
     }
