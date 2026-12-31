@@ -8337,7 +8337,12 @@ export class TuiNativeManager {
         /* Status identity remains useful without a trusted transcript. */
       }
       const state = new TuiWorkerStore(child.directory).readState();
-      if (state.active !== active(child) && !["pending", "launching"].includes(child.state))
+      // A killed worker never clears its store's active flag, so a terminal child is authoritative.
+      if (
+        active(child) &&
+        state.active !== active(child) &&
+        !["pending", "launching"].includes(child.state)
+      )
         throw new Error("Active session state identity is inconsistent");
       const status = active(child)
         ? "running"
