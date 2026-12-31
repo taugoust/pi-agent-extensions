@@ -315,8 +315,10 @@ function eventSummary(pr: GoalPr, event: PrEvent): string {
     case "merged":
       return `${describe(pr)} was merged.`;
     case "closed":
+      // The notice is queued at the event and can arrive after the PR was removed on purpose.
       return (
-        `${describe(pr)} was closed without merging. Report the goal blocked with ` +
+        `${describe(pr)} was closed without merging. If it was superseded or you already ` +
+        `removed it from the goal, continue. Otherwise report the goal blocked with ` +
         `goal_blocked unless the user wants otherwise.`
       );
     case "review":
