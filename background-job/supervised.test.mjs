@@ -16,7 +16,7 @@ import backgroundJob, {
 } from "./index.js";
 import { BackgroundJobManager } from "./manager.js";
 import { JobStore } from "./store.js";
-import { processStartToken } from "./tmux.js";
+import { processStartToken, resolveLocalPlacement } from "./tmux.js";
 import { SystemdBackend } from "./systemd.js";
 import { reapExpiredRetrieved } from "./retention.js";
 import { readWatch, saveWatch, scanSupervisedWatch, serveWatches } from "./watch-runner.mjs";
@@ -1949,6 +1949,29 @@ try {
   );
   assert.equal(inProcessReads.at(-1).actor.subagent_id, childId);
   assert.match(inProcessReads.at(-1).actor.tool_call_id, /^child-job-/);
+  // A subagent's job start names the subagent, so its approvals take the subagent's scope.
+  const childStart = await parentJobBroker(ctx.sessionManager.getSessionId()).execute(
+    {
+      sessionId: "supervised-session",
+      childId,
+      cwd: work,
+      placement: await resolveLocalPlacement(tmux),
+    },
+    "child-start-1",
+    { action: "start", command: "echo child-start" },
+    undefined,
+    async () => {},
+  );
+  assert.equal(childStart.isError, undefined, JSON.stringify(childStart.content));
+  await terminal(childStart.details.job_id);
+  const childSent = requests.at(-1);
+  assert.equal(childSent.command, "echo child-start");
+  assert.equal(childSent.actor.kind, "subagent");
+  assert.equal(childSent.actor.subagent_id, childId);
+  assert.match(childSent.actor.tool_call_id, /^child-job-/);
+  // AgentSH copies this actor into the origin of approvals the command raises, which
+  // approvalRequester scopes to the subagent's own worktree.
+  await manager.reap(childStart.details.job_id);
   const { observed, pane, childId: _child, ...template } = brokeredRecord.metadata;
   const childTerminal = `job-${"7".repeat(24)}`,
     mainTerminal = `job-${"8".repeat(24)}`;

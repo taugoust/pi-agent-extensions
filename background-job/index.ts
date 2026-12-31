@@ -327,6 +327,12 @@ export function supervisedLaunch(
   api: SupervisorAPI | undefined,
   cwd: string,
   toolCallId: string,
+  // A brokered child's job names the child, so its approvals take the child's scope.
+  actor: Record<string, unknown> = {
+    kind: "tool",
+    label: "Pi background_job",
+    tool_call_id: toolCallId,
+  },
 ): SupervisedLaunch {
   if (!api) throw new Error("The AgentSH supervisor API is unavailable. Refusing background start");
   // A child's requests carry its capability, and AgentSH keeps background lanes for the parent.
@@ -356,7 +362,7 @@ export function supervisedLaunch(
     sessionId: state.sessionId,
     authentication: helperAuthentication(api),
     cwd: api.toSupervisorPath(cwd, undefined, "execution-cwd"),
-    actor: { kind: "tool", label: "Pi background_job", tool_call_id: toolCallId },
+    actor,
     // Older supervisors only cancel, so the job can't be signalled without being killed.
     ...(support.signal === true ? { signal: true } : {}),
   };
@@ -1889,7 +1895,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
                 childId: internal?.childId,
                 placement: internal?.placement,
                 ...(mode === "supervised"
-                  ? { supervised: supervisedLaunch(supervisorAPI(), ctx.cwd, toolCallId) }
+                  ? { supervised: supervisedLaunch(supervisorAPI(), ctx.cwd, toolCallId, actor) }
                   : {}),
                 ...((rawParams as any)[INTERNAL_VERIFICATION_START] === true
                   ? { verification: true as const }
