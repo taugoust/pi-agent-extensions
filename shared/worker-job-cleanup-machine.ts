@@ -91,6 +91,9 @@ export function initial(kind: State["kind"], sessionId?: string): State {
 }
 
 const adopted = (record: JobRecord) => !!(record.metadata.pane || record.metadata.observed);
+/** A finished adopted job watches nothing: dropping its record touches no pane or process. */
+export const finishedAdopted = (record: JobRecord) =>
+  adopted(record) && !!record.result && !["starting", "running"].includes(record.status);
 const active = (record: JobRecord, sessionId?: string) =>
   record.metadata.sessionId === sessionId &&
   !record.metadata.infrastructure &&

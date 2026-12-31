@@ -1,11 +1,12 @@
 // #461: explicit human confirmation drops adopted records without touching their owners.
 import assert from "node:assert/strict";
-import { mkdtemp, rm, mkdir, writeFile, readFile } from "node:fs/promises";
+import { mkdtemp, rm, mkdir, writeFile, readFile, stat } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BackgroundJobManager } from "./manager.ts";
 import { JobStore } from "./store.ts";
+import { processStartToken } from "./tmux.ts";
 
 const root = await mkdtemp(join(tmpdir(), "background-job-adopted-cleanup-"));
 const originalCwd = process.cwd();
@@ -87,24 +88,60 @@ try {
     "fixture",
     "",
   );
+  // The observed process is this test, so its job is still running and needs confirmation.
+  const observedLog = join(root, "observed.log");
+  await writeFile(observedLog, "");
+  const observedLogStat = await stat(observedLog);
   await store.create(
     {
       ...common,
       id: observedId,
       observed: {
         pid: process.pid,
-        startToken: "observed-token",
-        logPath: join(root, "observed.log"),
-        logDevice: 1,
-        logInode: 2,
+        startToken: await processStartToken(process.pid),
+        logPath: observedLog,
+        logDevice: observedLogStat.dev,
+        logInode: observedLogStat.ino,
       },
     },
     "fixture",
     "",
   );
   await store.writeReadLease(observedId, { lease: { token: "lease-token" } });
+  // A finished adopted pane job watches nothing, so worker cleanup drops its record unasked.
+  const finishedId = `job-${"c".repeat(24)}`;
+  await store.create(
+    {
+      ...common,
+      id: finishedId,
+      pane: {
+        paneId: "%2",
+        sessionId: "$1",
+        windowId: "@1",
+        socket: join(root, "tmux.sock"),
+        serverPid: process.pid,
+        panePid: process.pid,
+        serverToken: "server-token",
+        created: new Date().toISOString(),
+      },
+    },
+    "fixture",
+    "",
+  );
+  await store.publishResult(finishedId, {
+    schemaVersion: 1,
+    status: "completed",
+    exitCode: 0,
+    finishedAt: new Date().toISOString(),
+  });
 
+  // The pane job is lost (its tmux socket is gone) and the other is completed: both are dropped.
+  // The live observed job still blocks cleanup without confirmation.
   await assert.rejects(manager.cancelDeadSession("dead-session"));
+  assert.equal(await store.exists(store.jobDir(finishedId)), false);
+  assert.equal(await store.exists(store.jobDir(paneId)), false);
+  assert.equal(await store.exists(store.jobDir(observedId)), true);
+  assert.equal(backendCalls, 0);
   let requested;
   await assert.rejects(
     manager.cancelDeadSessionWithAdoptedCleanup("dead-session", async (records) => {
@@ -112,16 +149,13 @@ try {
       return false;
     }),
   );
-  assert.equal(await store.exists(store.jobDir(paneId)), true);
+  assert.equal(await store.exists(store.jobDir(observedId)), true);
 
   await manager.cancelDeadSessionWithAdoptedCleanup("dead-session", async (records) => {
     requested = records;
     return true;
   });
-  assert.deepEqual(requested, [
-    { id: paneId, kind: "pane" },
-    { id: observedId, kind: "observed" },
-  ]);
+  assert.deepEqual(requested, [{ id: observedId, kind: "observed" }]);
   assert.equal(await store.exists(store.jobDir(paneId)), false);
   assert.equal(await store.exists(store.jobDir(observedId)), false);
   assert.deepEqual(releasedLeases, ["lease-token"]);

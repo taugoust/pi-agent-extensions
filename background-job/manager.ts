@@ -22,6 +22,7 @@ import {
 import type { JobPlacement } from "../shared/background-job.ts";
 import { JOB_REAP_TIMEOUT_MS } from "../shared/job-reap-timeout.ts";
 import {
+  finishedAdopted,
   initial as cleanupInitial,
   step as cleanupStep,
   requireCleanup,
@@ -2464,7 +2465,21 @@ export class BackgroundJobManager {
     });
   }
 
+  /** Worker cleanup drops finished adopted records. Their panes and processes stay untouched. */
+  private async discardFinishedAdoptedLocked(sessionId: string): Promise<void> {
+    for (const record of await this.sessionInventory(sessionId)) {
+      if (!finishedAdopted(record)) continue;
+      await this.store.withJobLock(record.metadata.id, async () => {
+        const current = await this.sessionRecord(record.metadata.id, sessionId);
+        if (!current || !finishedAdopted(current)) return;
+        if (current.metadata.observed) await this.endReadLease(current.metadata.id);
+        await this.removeRecord(current);
+      });
+    }
+  }
+
   private async cancelDeadSessionLocked(sessionId: string): Promise<void> {
+    await this.discardFinishedAdoptedLocked(sessionId);
     const records = await this.sessionInventory(sessionId);
     // Check the whole inventory before stopping anything. Adoption never grants host cleanup.
     const decision = requireCleanup(
@@ -2531,6 +2546,8 @@ export class BackgroundJobManager {
     preserve: (records: unknown) => Promise<void>,
     assertAvailable: () => void,
   ): Promise<void> {
+    assertAvailable();
+    await this.discardFinishedAdoptedLocked(sessionId);
     assertAvailable();
     const records = await this.sessionInventory(sessionId, assertAvailable);
     let cleanup = requireCleanup(
