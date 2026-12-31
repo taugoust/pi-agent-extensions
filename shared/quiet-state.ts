@@ -3,7 +3,6 @@ import { redactCommandLine } from "./redact-command.ts";
 import { sessionLifetime, type RuntimeLifetime } from "./runtime-lifetime.ts";
 import { handoffRuntime, receiveRuntime } from "./runtime-handoff.ts";
 import { setStatusIfChanged } from "./status-line.ts";
-import { redactCommandLine } from "./redact-command.ts";
 import {
   MAX_QUIET_STATE_BATCH_BYTES,
   MAX_QUIET_STATE_UPDATE_BYTES,
