@@ -118,11 +118,11 @@ export function createDelegatedGoalExecutor(options: {
     preflightPreparation?: unknown,
     cwd?: string,
   ): Promise<DelegatedGoalChild>;
-  /** Return the launched attempt's handle. Without awaitReady it waits until the worker is
-   * ready first. */
+  /** Return the launched attempt's handle. A native attempt and a Pi Auto attempt without
+   * awaitReady wait until the worker is ready first. */
   attach(entry: Readonly<DelegatedGoalEntry>, child: DelegatedGoalChild): Promise<GoalChildHandle>;
-  /** Wait until the launched attempt's worker is ready. It runs outside the operation lane,
-   * because a Pi Auto MicroVM takes minutes to boot. */
+  /** Wait until a launched Pi Auto attempt's worker is ready. It runs outside the operation
+   * lane, because a Pi Auto MicroVM takes minutes to boot. Native attempts don't use it. */
   awaitReady?(entry: Readonly<DelegatedGoalEntry>, child: DelegatedGoalChild): Promise<void>;
   /** Selects only new attempts; Resume is pinned to the retained child discriminator. */
   selectBackend?(): "native" | "pi-auto";
@@ -784,7 +784,9 @@ export function createDelegatedGoalExecutor(options: {
     activate: (entry: Readonly<DelegatedGoalEntry>, how: "start" | "resume" | "restore") => {
       const exact = structuredClone(entry);
       const child = structuredClone(exact.child!);
-      const awaitReady = options.awaitReady;
+      // Only a Pi Auto MicroVM waits outside the lane. A native worker waits in the lane, so a
+      // Pause queued behind it pauses the started Goal.
+      const awaitReady = child.backend === "pi-auto" ? options.awaitReady : undefined;
       if (!awaitReady) {
         void serialize(async () => {
           if (how !== "restore")

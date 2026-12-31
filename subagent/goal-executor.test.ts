@@ -1940,7 +1940,7 @@ test("Pi Auto Resume uses retained backend and one exact preflight receipt", asy
   assert.equal(launches, 1);
 });
 
-test("a booting Goal worker leaves other Goals' operations free, and pause stops it", async () => {
+test("a booting Pi Auto VM leaves other Goals' operations free, and pause stops it", async () => {
   /** One Goal's worker. Its readiness waits until `ready` resolves. */
   const worker = (id: string) => ({
     id,
@@ -1964,6 +1964,8 @@ test("a booting Goal worker leaves other Goals' operations free, and pause stops
   });
   const handle = (w: Worker): GoalChildHandle => ({
     managed: true,
+    backend: "pi-auto",
+    piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
     identity: {
       sessionId: "owner",
       runtimeId: "runtime",
@@ -1993,10 +1995,18 @@ test("a booting Goal worker leaves other Goals' operations free, and pause stops
   const executor = createDelegatedGoalExecutor({
     sessionId: "owner",
     runtimeId: "runtime",
+    selectBackend: () => "pi-auto",
     async launch(goal) {
       const w = workers.get(goal.id)!;
       const { taskId, childId, jobId, attempt } = handle(w).identity;
-      return { taskId, childId, jobId, attempt, backend: "native" };
+      return {
+        taskId,
+        childId,
+        jobId,
+        attempt,
+        backend: "pi-auto",
+        piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+      };
     },
     async awaitReady(goal) {
       const w = workers.get(goal.id)!;
@@ -2048,6 +2058,72 @@ test("a booting Goal worker leaves other Goals' operations free, and pause stops
   // A Goal paused while it waited never starts. Its ready worker is stopped instead.
   assert.deepEqual(workers.get("paused")!.calls, ["stop"]);
   await executor.pause(paused);
+});
+
+test("pause during a native worker's startup waits and pauses the started Goal", async () => {
+  const ready = Promise.withResolvers<void>();
+  let status: null | "active" | "paused" = null;
+  const calls: string[] = [];
+  const snapshot = () => ({
+    goalId: "native",
+    activationId: "activation-native",
+    status: status!,
+    executionStopped: status !== "active",
+    waiting: null,
+  });
+  const handle: GoalChildHandle = {
+    managed: true,
+    identity: {
+      sessionId: "owner",
+      runtimeId: "runtime",
+      taskId: "task-native",
+      childId: "child-native",
+      jobId: "job-native",
+      attempt: 1,
+      workerEpoch: "epoch-native",
+    },
+    async start() {
+      calls.push("start");
+      status = "active";
+      return snapshot();
+    },
+    resume: async () => assert.fail("nothing resumes"),
+    async pause() {
+      calls.push("pause");
+      status = "paused";
+      return snapshot();
+    },
+    observe: async () => snapshot(),
+    settle: async () => snapshot(),
+    async stop() {
+      calls.push("stop");
+    },
+  };
+  const executor = createDelegatedGoalExecutor({
+    sessionId: "owner",
+    runtimeId: "runtime",
+    async launch() {
+      const { taskId, childId, jobId, attempt } = handle.identity;
+      return { taskId, childId, jobId, attempt, backend: "native" };
+    },
+    awaitReady: async () => assert.fail("a native worker waits in the lane"),
+    // A native attach waits for its worker in the lane.
+    async attach() {
+      await ready.promise;
+      return handle;
+    },
+    async verifyStopped() {},
+  });
+  const goal = { ...entry("native"), status: "active" as const };
+  const active = { ...goal, child: await launched(executor, "start", goal) };
+  let settled = false;
+  const pausing = executor.pause(active).finally(() => (settled = true));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(settled, false, "pause waits for the starting worker");
+  ready.resolve();
+  assert.equal((await pausing)?.status, "paused");
+  // Pause then stops the paused worker, as for any started Goal.
+  assert.deepEqual(calls, ["start", "pause", "stop"]);
 });
 
 test("a pushed non-forge Pi Auto repository needs its publish receipt, not a PR", async () => {

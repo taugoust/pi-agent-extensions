@@ -2832,10 +2832,15 @@ export default function (pi: ExtensionAPI) {
               resumePreparation,
             );
           },
+          // Pi Auto only. The executor waits for a booting MicroVM outside its lane.
           async awaitReady(_entry, child) {
             await nativeTui(ctx)!.awaitGoalReady(sessionId, child);
           },
-          attach: managedHandle,
+          async attach(entry, child) {
+            // A native worker waits in the lane, as before.
+            if (child.backend !== "pi-auto") await nativeTui(ctx)!.awaitGoalReady(sessionId, child);
+            return await managedHandle(entry, child);
+          },
         });
         releaseExecutor = installDelegatedGoalExecutor(executor);
       }
