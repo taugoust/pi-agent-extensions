@@ -1820,17 +1820,23 @@ export class BackgroundJobManager {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
       throw error;
     }
-    const ids = [
-      ...new Set(
-        (
-          await Promise.all(
-            [...new Set(owners.map((owner) => owner.sessionId))].map((sessionId) =>
-              this.store.listOwnerIds(sessionId, proofs),
+    const sessions = [...new Set(owners.map((owner) => owner.sessionId))];
+    const stored = await this.store.listIdsReadOnly();
+    // A long-lived Main reaches thousands of retained worker sessions but holds few jobs. Reading
+    // every job's metadata then beats one owner index per session. Ownership is decided below
+    // from each job's own metadata either way; the jobs root is already a change proof.
+    const ids =
+      sessions.length > stored.length
+        ? stored
+        : [
+            ...new Set(
+              (
+                await Promise.all(
+                  sessions.map((sessionId) => this.store.listOwnerIds(sessionId, proofs)),
+                )
+              ).flat(),
             ),
-          )
-        ).flat(),
-      ),
-    ];
+          ];
     if (ids.length > 20000) throw new Error("Read-only jobs capacity exceeded");
     const records: JobRecord[] = [];
     const scope = new Set(
