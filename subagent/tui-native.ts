@@ -4173,8 +4173,7 @@ export class TuiNativeManager {
       }
     }
   }
-  /** Readiness is the transcript file validating, not the first message. The bridge re-resolves
-   * sessionSource on the revision change, which is what links the transcript. */
+  /** Marks a child's transcript ready once its session file validates, and reports it once. */
   private observeTranscripts(g: Group): void {
     for (const c of g.children.filter((c) => active(c) && !this.transcriptReady.has(c))) {
       try {
@@ -8338,7 +8337,8 @@ export class TuiNativeManager {
         /* Status identity remains useful without a trusted transcript. */
       }
       const state = new TuiWorkerStore(child.directory).readState();
-      // Only a running worker must have an active store, since waiting and terminal workers do not.
+      // Only a running worker must have an active store. Waiting workers settle inactive,
+      // and a killed worker keeps a stale flag.
       if (child.state === "running" && !state.active)
         throw new Error("Active session state identity is inconsistent");
       const status = active(child)

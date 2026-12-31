@@ -361,10 +361,7 @@ test("sessionSource validates identity and only returns retained session referen
     );
     store.writeState({ ...store.readState(), active: true });
     child.state = "cancelled";
-    assert.equal(
-      manager.readonlyTaskSessionSource(owner, { taskId, childId, attempt: 2 }).status,
-      "cancelled",
-    );
+    assert.equal(manager.readonlyTaskSessionSource(owner, input).status, "cancelled");
     await manager.shutdown(false);
   } finally {
     await rm(root, { recursive: true, force: true });

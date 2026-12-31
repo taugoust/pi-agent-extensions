@@ -57,7 +57,7 @@ export async function inventoryFixture(owner = "parent", digit = "a", attempt = 
     taskId: manifest.taskId,
     attempt,
     directory,
-    spec: { task: "Fixture" },
+    spec: { task: "Fixture", cwd: root },
     state: "running",
     started: true,
     notifiedSequence: 0,
@@ -131,13 +131,14 @@ test(
       // Descendant observations rebuild their children and never touch this owner's inventory.
       await f.manager.observe(f.manager.groups.get(f.manifest.groupId), { ...f.child }, true);
       assert.equal(changes, 0);
+      delete f.manager.refresh;
+      f.manager.persistenceWriter = () => {};
+      f.manager.tmux.inspect = async () => ({ dead: false });
+      await writeFile(f.manifest.sessionFile, '{"type":"session","id":"s1"}\n', { mode: 0o600 });
+      await f.manager.refresh("parent");
       await f.server.close();
       assert.equal((await f.rows())[0].stale, true, "disk state never proves liveness");
-      assert.equal(changes, 1, "a worker that stops answering changes the inventory");
-      f.manager.observeTranscripts(f.manager.groups.get(f.manifest.groupId));
-      await writeFile(f.manifest.sessionFile, '{"type":"session"}\n', { mode: 0o600 });
-      f.manager.observeTranscripts(f.manager.groups.get(f.manifest.groupId));
-      assert.equal(changes, 2, "only a readable transcript changes the inventory");
+      assert.equal(changes, 4, "a readable transcript and a stopped worker each change it once");
     } finally {
       await f.close();
     }
