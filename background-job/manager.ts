@@ -2465,21 +2465,7 @@ export class BackgroundJobManager {
     });
   }
 
-  /** Worker cleanup drops finished adopted records. Their panes and processes stay untouched. */
-  private async discardFinishedAdoptedLocked(sessionId: string): Promise<void> {
-    for (const record of await this.sessionInventory(sessionId)) {
-      if (!finishedAdopted(record)) continue;
-      await this.store.withJobLock(record.metadata.id, async () => {
-        const current = await this.sessionRecord(record.metadata.id, sessionId);
-        if (!current || !finishedAdopted(current)) return;
-        if (current.metadata.observed) await this.endReadLease(current.metadata.id);
-        await this.removeRecord(current);
-      });
-    }
-  }
-
   private async cancelDeadSessionLocked(sessionId: string): Promise<void> {
-    await this.discardFinishedAdoptedLocked(sessionId);
     const records = await this.sessionInventory(sessionId);
     // Check the whole inventory before stopping anything. Adoption never grants host cleanup.
     const decision = requireCleanup(
@@ -2547,8 +2533,6 @@ export class BackgroundJobManager {
     assertAvailable: () => void,
   ): Promise<void> {
     assertAvailable();
-    await this.discardFinishedAdoptedLocked(sessionId);
-    assertAvailable();
     const records = await this.sessionInventory(sessionId, assertAvailable);
     let cleanup = requireCleanup(
       cleanupStep(cleanupInitial("session", sessionId), {
@@ -2590,14 +2574,19 @@ export class BackgroundJobManager {
         if (!(await this.store.exists(this.store.jobDir(record.metadata.id)))) return;
         const current = await this.get(record.metadata.id);
         assertAvailable();
+        const dropRecord = finishedAdopted(current);
         requireCleanup(
           cleanupStep(cleanup, {
             type: "record",
             record: current,
-            adoptedAllowed: false,
+            adoptedAllowed: dropRecord,
           }),
         );
-        await this.reapLocked(record.metadata.id);
+        // A finished adopted job's pane or process was never ours: drop only its record.
+        if (dropRecord) {
+          if (current.metadata.observed) await this.endReadLease(current.metadata.id);
+          await this.removeRecord(current);
+        } else await this.reapLocked(record.metadata.id);
       });
     }
     assertAvailable();

@@ -135,11 +135,12 @@ try {
     finishedAt: new Date().toISOString(),
   });
 
-  // The pane job is lost (its tmux socket is gone) and the other is completed: both are dropped.
-  // The live observed job still blocks cleanup without confirmation.
+  // The pane job is lost (its tmux socket is gone) and the other is completed. Neither blocks
+  // dead-worker cleanup, which leaves them for reap to preserve. The live observed job still
+  // blocks without confirmation.
   await assert.rejects(manager.cancelDeadSession("dead-session"));
-  assert.equal(await store.exists(store.jobDir(finishedId)), false);
-  assert.equal(await store.exists(store.jobDir(paneId)), false);
+  assert.equal(await store.exists(store.jobDir(finishedId)), true);
+  assert.equal(await store.exists(store.jobDir(paneId)), true);
   assert.equal(await store.exists(store.jobDir(observedId)), true);
   assert.equal(backendCalls, 0);
   let requested;
@@ -155,8 +156,13 @@ try {
     requested = records;
     return true;
   });
-  assert.deepEqual(requested, [{ id: observedId, kind: "observed" }]);
+  assert.deepEqual(requested, [
+    { id: paneId, kind: "pane" },
+    { id: observedId, kind: "observed" },
+    { id: finishedId, kind: "pane" },
+  ]);
   assert.equal(await store.exists(store.jobDir(paneId)), false);
+  assert.equal(await store.exists(store.jobDir(finishedId)), false);
   assert.equal(await store.exists(store.jobDir(observedId)), false);
   assert.deepEqual(releasedLeases, ["lease-token"]);
   assert.equal(backendCalls, 0);

@@ -606,6 +606,10 @@ test("dead worker cleanup drops a finished adopted record without owner actions"
     assert.equal(f.calls.includes(`reap:${f.id}`), false);
     assert.equal(f.calls.includes(`cancel:${f.id}`), false);
     assert.equal(await f.jobs.exists(f.jobs.jobDir(f.id)), false);
+    // Its output is preserved with the reap evidence before its record goes.
+    const cleanup = JSON.parse(await readFile(f.store.path("dead-job-cleanup.json"), "utf8"));
+    const receipt: any = JSON.parse(await readFile(cleanup.artifact, "utf8"));
+    assert.equal(receipt.report.jobs[0].output, "retained output\n");
   } finally {
     delete process.env.PI_CODING_AGENT_DIR;
     await rm(f.root, { recursive: true, force: true });
