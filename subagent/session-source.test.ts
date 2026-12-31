@@ -347,7 +347,7 @@ test("sessionSource validates identity and only returns retained session referen
     const empty = await manager.readonlyTaskConversation(owner, input);
     assert.deepEqual(empty.messages, []);
     assert.equal(empty.runtimeId, runtimeId);
-    child.state = "completed";
+    child.state = "cancelled";
     child.started = true;
     child.reaped = true;
     await writeFile(
@@ -360,7 +360,6 @@ test("sessionSource validates identity and only returns retained session referen
       { mode: 0o600 },
     );
     store.writeState({ ...store.readState(), active: true });
-    child.state = "cancelled";
     assert.equal(manager.readonlyTaskSessionSource(owner, input).status, "cancelled");
     await manager.shutdown(false);
   } finally {
