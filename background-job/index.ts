@@ -1,4 +1,5 @@
 import { setStatusIfChanged } from "../shared/status-line.ts";
+import { registerForgeTokenRedactions } from "../shared/forge-token-values.ts";
 import { createReadRevision } from "../shared/read-revision.ts";
 import { DeadlineError, withDeadline } from "../shared/deadline.ts";
 import { deliverJobStall } from "./progress-notification.ts";
@@ -741,6 +742,7 @@ function toolResult(text: string, details: Record<string, unknown>, isError = fa
 }
 
 export default function backgroundJob(pi: ExtensionAPI) {
+  registerForgeTokenRedactions();
   if (process.platform !== "linux") return;
   const startup = classifyAgentSHStartup(process.env);
   let managerPromise: Promise<BackgroundJobManager> | undefined;

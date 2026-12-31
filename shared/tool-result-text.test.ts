@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { redactCommandLine, registerKnownSecretValues } from "./redact-command.ts";
-import { parseForgeCredentials } from "./forge-token-values.ts";
+import { parseForgeCredentials, registerForgeTokenRedactions } from "./forge-token-values.ts";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   boundedToolResult,
   boundedToolResultText,
@@ -108,6 +111,36 @@ test("forge configs include gh accounts and glab tokens without unrelated values
     tokens: ["fixture-gh-123", "fixture-glab-456"],
     users: ["alice", "bob", "carol"],
   });
+});
+test("startup registers both forge configs once with explicit CLI config overrides", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-redaction-"));
+  try {
+    writeFileSync(join(root, "hosts.yml"), "user: alice\noauth_token: startup/+gh=123");
+    writeFileSync(join(root, "config.yml"), "token: startup/+glab=456");
+    registerForgeTokenRedactions({
+      GH_CONFIG_DIR: root,
+      GLAB_CONFIG_DIR: root,
+      GH_TOKEN: "startup/+env=789",
+    });
+    writeFileSync(join(root, "hosts.yml"), "oauth_token: later/+gh=789");
+    registerForgeTokenRedactions({ GH_CONFIG_DIR: root, GLAB_CONFIG_DIR: root });
+    assert.equal(
+      redactCommandLine("startup/+gh=123 startup/+glab=456 startup/+env=789 later/+gh=789"),
+      "*** *** *** later/+gh=789",
+    );
+    const fresh = await import("./forge-token-values.ts?unexpected-read");
+    mkdirSync(join(root, "bad", "hosts.yml"), { recursive: true });
+    assert.throws(
+      () =>
+        fresh.registerForgeTokenRedactions({
+          GH_CONFIG_DIR: join(root, "bad"),
+          GLAB_CONFIG_DIR: root,
+        }),
+      { code: "EISDIR" },
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 test("registered secrets are masked in unpadded base64url at every byte offset", () => {
   const token = "fixture/+credential=123";

@@ -1,3 +1,42 @@
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { registerKnownSecretValues } from "./redact-command.ts";
+
+let registered = false;
+
+export function registerForgeTokenRedactions(env = process.env, home = homedir()): void {
+  if (registered) return;
+  registered = true;
+  const envTokens = [
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITLAB_TOKEN",
+    "GLAB_TOKEN",
+  ].map((key) => env[key] ?? "");
+  registerKnownSecretValues(envTokens);
+  const config = env.XDG_CONFIG_HOME || join(home, ".config");
+  const files = [
+    join(env.GH_CONFIG_DIR || join(config, "gh"), "hosts.yml"),
+    join(env.GLAB_CONFIG_DIR || join(config, "glab-cli"), "config.yml"),
+  ];
+  for (const file of files) {
+    let yaml: string;
+    try {
+      yaml = readFileSync(file, "utf8");
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") continue;
+      if (code !== "EACCES" && code !== "EPERM") throw error;
+      console.warn(`Secret masking could not read ${file} (${code}).`);
+      continue;
+    }
+    const { tokens, users } = parseForgeCredentials(yaml);
+    registerKnownSecretValues([...tokens, ...envTokens], users);
+  }
+}
+
 function plainValue(raw: string): string {
   const quoted = /^(["'])(.*)\1$/.exec(raw);
   return quoted ? quoted[2]! : raw.replace(/\s+#.*$/, "").trim();
