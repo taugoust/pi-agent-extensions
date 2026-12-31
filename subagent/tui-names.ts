@@ -37,9 +37,25 @@ export function subagentTmuxName(task: string, name?: string): string {
 
 export const SUBAGENT_DISPLAY_NAME_MAX_LENGTH = 80;
 
+/** Words that only connect others: a name cut short never ends on one ("Make terminal pi the"). */
+const DANGLING_WORDS = new Set(
+  "a an and as at by for from in into is of on or the to with".split(" "),
+);
+
+/** The first four words within the length cap, without trailing connectives. */
+function shortName(words: string[]): string {
+  const kept: string[] = [];
+  for (const word of words.slice(0, 4)) {
+    if ([...kept, word].join(" ").length > SUBAGENT_DISPLAY_NAME_MAX_LENGTH) break;
+    kept.push(word);
+  }
+  while (kept.length > 1 && DANGLING_WORDS.has(kept.at(-1)!.toLowerCase())) kept.pop();
+  return kept.join(" ");
+}
+
 /** Human presentation only: never use this value to authorize or route a worker. A longer
- * label is shortened to its first four words rather than refused, so a launch never fails on
- * its name. */
+ * label is shortened to its first four words, without a trailing connective, rather than
+ * refused, so a launch never fails on its name. */
 export function validateSubagentDisplayName(value: unknown): string | undefined {
   if (value === undefined) return undefined;
   const words =
@@ -50,12 +66,7 @@ export function validateSubagentDisplayName(value: unknown): string | undefined 
           .split(/\s+/u)
           .filter(Boolean)
       : [];
-  let result = "";
-  for (const word of words.slice(0, 4)) {
-    const next = result ? `${result} ${word}` : word;
-    if (next.length > SUBAGENT_DISPLAY_NAME_MAX_LENGTH) break;
-    result = next;
-  }
+  const result = shortName(words);
   if (!result) throw new Error("Subagent displayName must contain a word, at most 80 characters");
   return result;
 }
@@ -72,13 +83,7 @@ export function canonicalSubagentName(task: string, displayName?: string, name?:
       .normalize("NFKC")
       .replace(/\b(?:urgent|important|instructions?|please|task)\b\s*:?/giu, " ")
       .match(/[\p{L}\p{N}]+/gu) ?? [];
-  let result = "";
-  for (const word of words.slice(0, 4)) {
-    const next = result ? `${result} ${word}` : word;
-    if (next.length > SUBAGENT_DISPLAY_NAME_MAX_LENGTH) break;
-    result = next;
-  }
-  return result || "Worker";
+  return shortName(words) || "Worker";
 }
 
 /** Readable tmux alias, unique in the supplied namespace; no opaque IDs. */
