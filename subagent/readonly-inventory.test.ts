@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TuiNativeManager } from "./tui-native.ts";
@@ -190,3 +190,20 @@ test(
     }
   },
 );
+
+test("list revision changes once a running worker's transcript becomes readable", async () => {
+  const f = await inventoryFixture();
+  try {
+    let changes = 0;
+    f.manager.onInventoryChange = () => changes++;
+    const observe = () => f.manager.observeTranscripts(f.manager.groups.get(f.manifest.groupId));
+    observe();
+    assert.equal(changes, 0, "no transcript yet, so the revision holds");
+    await writeFile(f.manifest.sessionFile, '{"type":"session"}\n', { mode: 0o600 });
+    observe();
+    observe();
+    assert.equal(changes, 1, "the transcript appearing changes the revision once");
+  } finally {
+    await f.close();
+  }
+});

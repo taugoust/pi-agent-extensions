@@ -982,10 +982,11 @@ function unfinishedWorktree(c: Child): boolean {
 }
 export class TuiNativeManager {
   readonly root: string;
-  /** Called when the read-only inventory changes: a group save or removal, or a worker's
-   * authenticated status starting or stopping to answer. */
+  /** Called when the read-only inventory changes: a group save or removal, a worker's
+   * authenticated status starting or stopping to answer, or its transcript becoming readable. */
   onInventoryChange?: () => void;
   private answering = new WeakSet<Child>();
+  private transcriptReady = new WeakSet<Child>();
   readonly tmux = new TuiWorkerTmux();
   private piAutoBackend?: PiAutoGoalBackend<Child, Group>;
   /** Pi Auto Goal status, cleanup and recovery checks. */
@@ -4172,6 +4173,18 @@ export class TuiNativeManager {
       }
     }
   }
+  /** A transcript appears with the worker's first message, so the list must link it then. */
+  private observeTranscripts(g: Group): void {
+    for (const c of g.children.filter((c) => active(c) && !this.transcriptReady.has(c))) {
+      try {
+        validateRetainedConversationFile(join(c.directory, "session.jsonl"));
+      } catch {
+        continue;
+      }
+      this.transcriptReady.add(c);
+      this.onInventoryChange?.();
+    }
+  }
   private recordObservationError(c: Child, error?: string): void {
     const code = this.goalPromptCompactionBlockCode(c);
     // This native-generated delivery gate survives refresh and Main restart.
@@ -5650,6 +5663,7 @@ export class TuiNativeManager {
         await this.exitFinishedWorker(g, c);
     if (this.schedulesLaunches(g)) await this.scheduleGroup(owner, g);
     for (const c of g.children) this.notifyTerminal(g, c);
+    this.observeTranscripts(g);
     this.save(g);
     if (
       !g.children.some((c) => this.autoReapRefused(c)) &&
