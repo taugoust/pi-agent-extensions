@@ -46,7 +46,7 @@ import { readPrivateJson } from "./tui-worker-store.ts";
 import { buildPiAutoRepositoryBindings } from "./tui-worker-tmux.ts";
 import { ManagedGoalStopPendingError, waitForGoalStop } from "./goal-stop.ts";
 import type { PiAutoGoalController } from "./pi-auto-goal-controller.ts";
-import { assertGoalNotPublishing } from "./goal-publication.ts";
+import { claimGoalResumeDraft } from "./goal-publication.ts";
 
 const PI_AUTO_STATUS_TIMEOUT_MS = 30_000;
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -331,7 +331,7 @@ export class PiAutoGoalBackend<
       { allowFailedSealed: true },
     );
     const status = launch.status as any;
-    assertGoalNotPublishing(owner, status.draft_id);
+    claimGoalResumeDraft(owner, entryId, status.draft_id);
     const finalization = status.finalization;
     if (finalization?.complete === true) {
       verifyPiAutoGoalCleanup(
