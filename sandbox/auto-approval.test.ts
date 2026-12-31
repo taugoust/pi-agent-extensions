@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { redactCommandLine } from "../shared/redact-command.ts";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
@@ -132,18 +134,7 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
     { id: "package", kind: "package", target: "npm install x" },
     { id: "skill", kind: "skillcheck", target: "skill" },
     { id: "unknown", kind: "mystery", target: "x" },
-    {
-      id: "draft-landing",
-      kind: "approval",
-      rule: "approve-restricted-draft-landing",
-      fields: { paths: [".gitattributes"], result_commit: "deadbeef" },
-    },
-    {
-      id: "draft-publication",
-      kind: "command",
-      rule: "approve-draft-publication",
-      target: "publish verified Draft",
-    },
+    { id: "unrelated", kind: "approval", rule: "other-rule" },
   ];
   for (const approval of protectedRequests) assert.ok(neverAutoReason(approval));
   const classifiableRequests: ApprovalRequest[] = [
@@ -172,6 +163,84 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
   }
   assert.equal(calls.length, classifiableRequests.length);
 }
+
+// --- Draft actions use human context, but never credentials -------------------
+{
+  const ctx = parentCtx(repo);
+  ctx.recentUserMessages = [{ text: "Land the Draft and open a draft PR.", truncated: false }];
+  const draft = {
+    draft_id: "session-11111111-1111-4111-8111-111111111111",
+    result_commit: "a".repeat(40),
+  };
+  for (const [rule, fields, target] of [
+    [
+      "approve-restricted-draft-landing",
+      {
+        ...draft,
+        path_count: 1,
+        paths: [".gitattributes"],
+        subagent_id: "lane-1",
+        paths_digest: `sha256:${createHash("sha256").update(".gitattributes\0").digest("hex")}`,
+      },
+      `${draft.draft_id} (1 restricted paths)`,
+    ],
+    [
+      "approve-draft-publication",
+      {
+        ...draft,
+        repository: "repo",
+        forge_repository: "github.com/owner/repo",
+        branch: "feat/draft",
+        base_branch: "develop",
+      },
+      "repo (feat/draft)",
+    ],
+    [
+      "approve-draft-publication",
+      {
+        ...draft,
+        repository: "repo",
+        push_destination: "origin",
+        branch: "feat/draft",
+      },
+      "repo (feat/draft)",
+    ],
+  ] as const) {
+    const request = { id: rule, kind: "approval", rule, fields, target };
+    for (const reason of ["safe", "unsafe", "unsure"]) {
+      const decision = reason === "safe" ? "approve" : "ask";
+      const spy = spyClassifier({ decision, reason });
+      const result = await approver(spy.classify).decide(request, ctx);
+      assert.equal(result.action, decision);
+      assert.deepEqual(spy.calls[0].recent_user_messages, ctx.recentUserMessages);
+      if (result.action === "approve") assert.equal(result.resolution.scope, "once");
+    }
+    const spy = spyClassifier({ decision: "approve", reason: "reviewed" });
+    const auto = approver(spy.classify);
+    await auto.decide(request, ctx);
+    for (const fields of [
+      { args: ["--token", "private-value"] },
+      { headers: { Authorization: "Bearer x" } },
+      { url: "https://example.test/?access_token=x" },
+      { url: "https://u:p@example.test/" },
+    ]) {
+      assert.equal(
+        (await auto.decide({ ...request, fields: { ...request.fields, ...fields } }, ctx)).action,
+        "ask",
+      );
+    }
+    assert.equal(spy.calls.length, 1);
+  }
+}
+
+for (const input of [
+  "Authorization: x",
+  "Cookie: session=x",
+  "Bearer x",
+  "https://u:p@example.test/",
+  ...["sig", "signature", "token", "key", "auth"].map((key) => `https://example.test/?${key}=x`),
+])
+  assert.notEqual(redactCommandLine(input), input);
 
 // --- deterministic worktree approvals ----------------------------------------
 {
