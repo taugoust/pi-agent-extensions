@@ -1622,6 +1622,8 @@ export class TuiNativeManager {
       )
     )
       throw new Error("Parent job worker identity is unavailable");
+    if (m.placement.backend === "hc")
+      throw new Error("Parent jobs are not available for hc workers yet");
     const cwd = realpathSync(m.activityCwd!);
     if (!pathWithin(realpathSync(c!.spec.worktreeInfo?.path ?? c!.spec.cwd), cwd))
       throw new Error("Parent job cwd is outside the worker checkout");
@@ -1629,14 +1631,7 @@ export class TuiNativeManager {
       sessionId: m.ownerSessionId,
       childId: m.childId,
       cwd,
-      placement:
-        m.placement.backend === "hc"
-          ? undefined
-          : {
-              ...m.placement,
-              panePid: m.panePid!,
-              paneStartToken: m.paneProcessToken!,
-            },
+      placement: { ...m.placement, panePid: m.panePid!, paneStartToken: m.paneProcessToken! },
     };
   }
   private owned(owner: string, job: string): Group | undefined {

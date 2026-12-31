@@ -529,6 +529,8 @@ test("stopping a failed startup or forcing a stop ends the attempt's whole scope
 
 test("worker launch commands override stale roots and retain nested inheritance", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-worker-state-env-"));
+  const checkout = join(root, "checkout");
+  await mkdir(checkout);
   const originalEnv = { ...process.env };
   const parent = {
     HOME: "/private home/o'neil",
@@ -582,7 +584,7 @@ test("worker launch commands override stale roots and retain nested inheritance"
       "tmux",
       terminalFixture({
         createContainer: async (_server, _root, launch) => {
-          if (agentSHChildEnvironment) assert.equal(launch.cwd, root);
+          if (agentSHChildEnvironment) assert.equal(launch.cwd, checkout);
           allocations++;
           commands.push(launch.command);
           return { paneId: "%42", processId: process.pid };
@@ -599,7 +601,8 @@ test("worker launch commands override stale roots and retain nested inheritance"
       groupId: `subagent-job-${"1".repeat(24)}`,
       childId,
       attempt: 1,
-      cwd: root,
+      cwd: checkout,
+      worktreeRoot: checkout,
       caller: {
         socketPath: "/tmp/fake",
         serverEpoch,
@@ -682,7 +685,7 @@ test("worker launch commands override stale roots and retain nested inheritance"
       assert.equal(nested[name], worker[name], `${name} should survive nested launch`);
     assert.notEqual(nested.PI_SUBAGENT_ID, worker.PI_SUBAGENT_ID);
     const env = { AGENTSH_CHILD_CAPABILITY: "child-capability" };
-    const bridge = { prepareNativeChild: async () => ({ cwd: root, env, revoke: async () => {} }) };
+    const bridge = { prepareNativeChild: async () => ({ cwd: checkout, env, revoke: async () => {} }) };
     const release = installAgentSH(bridge as any);
     try {
       const full = await launch(parent, stale, "subagent-child-333333333333333333333333", {});
