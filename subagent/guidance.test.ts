@@ -13,6 +13,7 @@ import {
   requestGuidance,
   guidanceLaunchEnvironment,
   guidanceRebinding,
+  PARENT_JOB_REPLY_BYTES,
   validateGuidanceInput,
   type ParentJobHandler,
 } from "./guidance.ts";
@@ -82,6 +83,25 @@ async function fixture(t: any, owner = "root", upstream?: any, jobs?: ParentJobH
   });
   return { broker, root, notices };
 }
+
+test("parent job replies are accepted up to the output reply cap and refused beyond it", async (t) => {
+  let content = "";
+  const { broker } = await fixture(t, "root", undefined, async () => ({ content }));
+  const binding = broker.bind(identity("root"));
+  const call = (requestId: string) =>
+    requestGuidance(
+      binding,
+      "worker-runtime",
+      { kind: "parent-job", params: { action: "list" } },
+      undefined,
+      requestId,
+    );
+  const base = Buffer.byteLength(JSON.stringify({ result: { content } }) + "\n");
+  content = "x".repeat(PARENT_JOB_REPLY_BYTES - base);
+  assert.deepEqual(await call("job-at-cap"), { content });
+  content += "x";
+  await assert.rejects(call("job-over-cap"));
+});
 
 test("parent jobs use the authenticated worker scope without creating guidance", async (t) => {
   const calls: unknown[] = [];
