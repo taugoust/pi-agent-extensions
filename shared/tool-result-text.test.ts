@@ -109,6 +109,15 @@ test("forge configs include gh accounts and glab tokens without unrelated values
     users: ["alice", "bob", "carol"],
   });
 });
+test("registered secrets are masked in unpadded base64url at every byte offset", () => {
+  const token = "fixture/+credential=123";
+  registerKnownSecretValues([token]);
+  for (const prefix of ["", "x", "xy"])
+    assert.equal(
+      redactCommandLine(`output ${Buffer.from(prefix + token).toString("base64url")} end`),
+      "output *** end",
+    );
+});
 test("serialized budget includes escaping and rejects invalid limits", () => {
   const result = boundedToolResult({
     content: [{ type: "text", text: '\u0001"\\\n'.repeat(3000) }],

@@ -15,7 +15,35 @@ const TOKEN_FORMATS = [
 ];
 
 const knownSecrets = new Set<string>();
+const knownTokens = new Set<string>();
 let knownForms: string[] = [];
+let knownPatterns: RegExp[] = [];
+
+const BASE64_CHAR = String.raw`(?:[A-Za-z0-9+/_-]|%[0-9A-Fa-f]{2})`;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Unpadded base64 of a token after 0, 1 or 2 bytes, in both alphabets. The bytes before the token
+ * share its first characters and the bytes after it share its last one, so those are wildcards.
+ */
+function alignedBase64Patterns(token: string): RegExp[] {
+  const bytes = Buffer.from(token);
+  return [0, 1, 2].flatMap((pad) => {
+    const data = Buffer.concat([Buffer.alloc(pad), bytes]);
+    const first = Math.ceil((pad * 8) / 6);
+    const whole = Math.floor((data.length * 8) / 6);
+    return ["base64", "base64url"].map((alphabet) => {
+      const text = data.toString(alphabet).replace(/=+$/, "");
+      const inner = text.slice(first, whole);
+      const tail = text.length > whole ? `${BASE64_CHAR}(?:=|%3D){0,2}` : "";
+      const body = `(?:${escapeRegExp(inner)}|${escapeRegExp(encodeURIComponent(inner))})`;
+      return new RegExp(`${BASE64_CHAR}{${first}}${body}${tail}`, "g");
+    });
+  });
+}
 
 export function registerKnownSecretValues(
   tokens: readonly string[],
@@ -32,8 +60,12 @@ export function registerKnownSecretValues(
       knownSecrets.add(form);
       knownSecrets.add(encodeURIComponent(form));
     }
+    knownTokens.add(token);
   }
   knownForms = [...knownSecrets].sort((a, b) => b.length - a.length);
+  knownPatterns = [...knownTokens]
+    .sort((a, b) => b.length - a.length)
+    .flatMap((token) => alignedBase64Patterns(token));
 }
 
 const RULES: Array<[RegExp, string]> = [
@@ -54,6 +86,7 @@ const RULES: Array<[RegExp, string]> = [
 export function redactCommandLine(text: string): string {
   let result = text;
   for (const form of knownForms) result = result.replaceAll(form, "***");
+  for (const pattern of knownPatterns) result = result.replace(pattern, "***");
   for (const [pattern, replacement] of RULES) result = result.replace(pattern, replacement);
   return result;
 }
