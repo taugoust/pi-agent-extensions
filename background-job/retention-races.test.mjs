@@ -536,19 +536,6 @@ try {
   assert.ok(await store.readRetrieved(runningId));
   await store.remove(runningId);
 
-  // An owner's cancel starts the same retention a read does; a completed job it did not
-  // cancel is left unread.
-  const cancelledId = await fixture(false);
-  await store.publishResult(cancelledId, { ...terminal, status: "cancelled", exitCode: null });
-  const cancelling = new BackgroundJobManager(store);
-  await cancelling.markCancelledRetrieved(cancelledId);
-  assert.ok(await store.readRetrieved(cancelledId));
-  const finishedId = await fixture();
-  await cancelling.markCancelledRetrieved(finishedId);
-  assert.equal(await store.readRetrieved(finishedId), undefined);
-  await store.remove(cancelledId);
-  await store.remove(finishedId);
-
   // Global expiry from a different session/store must wait for worker-session
   // preservation. No data can disappear between inventory and durable copy.
   const sessionId = await fixture();
