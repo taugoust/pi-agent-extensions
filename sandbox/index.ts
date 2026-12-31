@@ -1342,7 +1342,7 @@ function showTerminalApprovalPrompt(
           };
 
           lines.push(theme.fg("accent", "─".repeat(renderWidth)));
-          addWrapped(" ", theme.fg("muted", `1 of ${pending} approvals`));
+          if (pending > 1) addWrapped(" ", theme.fg("muted", `1 of ${pending} approvals`));
           addWrapped(" ", theme.fg("accent", theme.bold(presentation.title)));
           for (let i = 0; i < presentation.details.length; i++) {
             const color = i === 0 ? "text" : "muted";
