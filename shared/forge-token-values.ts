@@ -27,7 +27,9 @@ export function registerForgeTokenRedactions(env = process.env, home = homedir()
       yaml = readFileSync(file, "utf8");
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "ENOENT" && code !== "EACCES" && code !== "EPERM") throw error;
+      if (code === "ENOENT") continue;
+      if (code !== "EACCES" && code !== "EPERM") throw error;
+      console.warn(`Secret masking could not read ${file} (${code}).`);
       continue;
     }
     const { tokens, users } = parseForgeCredentials(yaml);
