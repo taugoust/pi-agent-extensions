@@ -785,11 +785,9 @@ export default function backgroundJob(pi: ExtensionAPI) {
         const stateRoot = join(getAgentDir(), "state", "background-jobs-v1");
         const store = new JobStore(stateRoot, runtimeRoot(stateRoot));
         await store.initialize(false);
-        const [tmux, node] = await Promise.all([
-          resolveExecutable("tmux"),
-          resolveExecutable("node"),
-        ]);
-        const backend = new SystemdBackend(store, tmux, node, runnerPath());
+        const tmux = await resolveExecutable("tmux");
+        // The runner uses this Pi's own node: a worker pane's PATH need not contain one.
+        const backend = new SystemdBackend(store, tmux, process.execPath, runnerPath());
         const service = new BackgroundJobManager(store, backend);
         if (startup.kind === "full") {
           // Adopted logs are only read through the supervisor in supervised sessions.
