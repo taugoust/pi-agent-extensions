@@ -2076,7 +2076,9 @@ try {
     "child-reaped-status",
     { action: "status", job_id: reapedId },
   );
-  assert.equal(missingChild.isError, true);
+  // Status of a job this session reaped reports it reaped, without an error.
+  assert.equal(missingChild.isError, undefined);
+  assert.equal(missingChild.details.status, "reaped");
   assert.equal(missingChild.details.job_id, reapedId);
   await latchWorker.observeJobResult("status", missingChild.details);
   assert.equal(latchWorker.state.waitingJobIds, undefined);
