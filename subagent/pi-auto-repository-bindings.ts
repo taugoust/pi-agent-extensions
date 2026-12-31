@@ -139,10 +139,10 @@ export async function buildPiAutoRepositoryBindings(
     // Refuse at start what Publish would refuse after the whole VM run.
     if (!origins && (await publishesToRemoteDefault(repository, assigned_branch)))
       throw new Error(
-        `Pi Auto Goal can't start on ${name}'s ${assigned_branch}: it is the remote's ` +
-          "default branch, and Publish needs a separate source branch with its own upstream. " +
-          "Create one (git switch -c NAME && git config branch.NAME.remote origin && " +
-          "git config branch.NAME.merge refs/heads/NAME), then start the Goal again",
+        `Pi Auto Goal can't start on ${name}'s ${assigned_branch} because it is the remote's ` +
+          "default branch. Publish needs a separate source branch with its own upstream. " +
+          "Create one with git switch -c NAME, git config branch.NAME.remote origin and " +
+          "git config branch.NAME.merge refs/heads/NAME, then start the Goal again",
       );
     const forge = await gitForgeRepository(repository, assigned_branch);
     const origin = origins?.[bindings.length];

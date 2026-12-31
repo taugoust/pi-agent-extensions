@@ -8,7 +8,7 @@ import { mkdir, realpath, stat, readdir, writeFile, readFile } from "node:fs/pro
 import { join, relative, isAbsolute, basename, dirname } from "node:path";
 import { pinRuntimePath } from "./runtime-path.ts";
 import { JobStore } from "./store.ts";
-import { BackgroundJobManager, type SupervisedLogReader } from "./manager.ts";
+import { BackgroundJobManager, nodeExecutable, type SupervisedLogReader } from "./manager.ts";
 import { jobOutputEnd, readWatch, saveWatch } from "./watch-runner.mjs";
 import { READ_LEASE_MAX_MS, releaseReadLease } from "./supervised-read.mjs";
 
@@ -341,7 +341,7 @@ export class WatchManager {
       throw new Error(
         "Watch runner exited during startup. Automatic restart is delayed 30 seconds",
       );
-    const node = process.execPath;
+    const node = await nodeExecutable();
     const runner = runnerPath();
     await assertOwned?.();
     const job = await this.jobs.start({

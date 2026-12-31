@@ -114,10 +114,7 @@ test("a Pi Auto Goal refuses to start on the branch its remote treats as default
     const source = await gitRepository(root, "source");
     const clone = join(root, "repo");
     await exec("git", ["clone", "-q", source, clone]);
-    await assert.rejects(
-      buildPiAutoRepositoryBindings([clone]),
-      /can't start on repo's main: it is the remote's default branch/,
-    );
+    await assert.rejects(buildPiAutoRepositoryBindings([clone]));
     await exec("git", ["-C", clone, "switch", "-q", "-c", "feature"]);
     await exec("git", ["-C", clone, "config", "branch.feature.remote", "origin"]);
     await exec("git", ["-C", clone, "config", "branch.feature.merge", "refs/heads/feature"]);

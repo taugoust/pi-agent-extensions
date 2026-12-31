@@ -498,6 +498,11 @@ export function snapshotEnvironment(environment: NodeJS.ProcessEnv = process.env
   return bytes;
 }
 
+/** The node that runs job runners. A Pi on node is one. A worker pane's PATH may have none. */
+export async function nodeExecutable(): Promise<string> {
+  return process.versions.bun === undefined ? process.execPath : await resolveExecutable("node");
+}
+
 export async function resolveExecutable(
   name: string,
   environment: NodeJS.ProcessEnv = process.env,

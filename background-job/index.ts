@@ -48,6 +48,7 @@ import {
   BackgroundJobNotFoundError,
   ReapReservation,
   withReapReservation,
+  nodeExecutable,
   resolveExecutable,
   sanitizeOutput,
   type AdoptionGate,
@@ -785,9 +786,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
         const stateRoot = join(getAgentDir(), "state", "background-jobs-v1");
         const store = new JobStore(stateRoot, runtimeRoot(stateRoot));
         await store.initialize(false);
-        const tmux = await resolveExecutable("tmux");
-        // The runner uses this Pi's own node: a worker pane's PATH need not contain one.
-        const backend = new SystemdBackend(store, tmux, process.execPath, runnerPath());
+        const [tmux, node] = await Promise.all([resolveExecutable("tmux"), nodeExecutable()]);
+        const backend = new SystemdBackend(store, tmux, node, runnerPath());
         const service = new BackgroundJobManager(store, backend);
         if (startup.kind === "full") {
           // Adopted logs are only read through the supervisor in supervised sessions.
@@ -856,7 +856,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
     // records without initializing writable store/config state on a read RPC.
     const stateRoot = join(getAgentDir(), "state", "background-jobs-v1");
     const store = new JobStore(stateRoot, runtimeRoot(stateRoot));
-    const [tmux, node] = await Promise.all([resolveExecutable("tmux"), resolveExecutable("node")]);
+    const [tmux, node] = await Promise.all([resolveExecutable("tmux"), nodeExecutable()]);
     const backend = new SystemdBackend(store, tmux, node, runnerPath());
     return new BackgroundJobManager(store, backend);
   };
