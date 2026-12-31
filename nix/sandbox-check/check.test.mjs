@@ -2283,6 +2283,14 @@ process.stdin.on("end", () => {
   // label back to the AgentSH-owned approval ID and exact scope.
   await check("Paseo approval choice mapping", async () => {
     clearAgentSHEnv();
+    let offered;
+    const bothOffered = new Promise((resolve) => {
+      offered = resolve;
+    });
+    let completed;
+    const bothCompleted = new Promise((resolve) => {
+      completed = resolve;
+    });
     let approvals = [
       {
         id: "paseo-appr",
@@ -2303,12 +2311,13 @@ process.stdin.on("end", () => {
         },
       },
     ];
-    let resolved;
+    approvals.push({ ...approvals[0], id: "paseo-second" });
+    const resolved = [];
     const server = await withApprovalServer(async (request) => {
       if (request.op === "list") return { ok: true, approvals };
       if (request.op === "resolve") {
-        resolved = request;
-        approvals = [];
+        resolved.push(request);
+        approvals = approvals.filter((approval) => approval.id !== request.id);
         return { ok: true };
       }
       return { ok: false, error: "unknown op" };
@@ -2322,39 +2331,58 @@ process.stdin.on("end", () => {
         return "Allow this exact invocation for session";
       },
       async selectMirrored(title, options, localSelect, settings) {
-        remoteCalls.push({ title, options, settings });
         const controller = new AbortController();
         void localSelect(controller.signal);
-        controller.abort();
-        return "Allow this exact invocation for session";
+        return await new Promise((resolve) => {
+          remoteCalls.push({
+            title,
+            options,
+            settings,
+            answer: () => {
+              controller.abort();
+              resolve("Allow this exact invocation for session");
+            },
+          });
+          if (remoteCalls.length === 2) offered();
+        });
       },
     };
     const pi = createPi();
     sandbox(pi);
-    const ctx = createContext({ choices: ["Deny once"], customActions: ["<enter>"] });
+    const ctx = createContext({ customActions: [] });
+    ctx.ui.notify = (message, level) => {
+      ctx.notifications.push({ message, level });
+      if (ctx.notifications.length === 2) completed();
+    };
     try {
       await startSession(pi, ctx);
-      await waitFor(() => Boolean(resolved), "Paseo approval was not resolved");
+      await bothOffered;
+      assert(ctx.customCalls.length === 1);
+      remoteCalls[1].answer();
+      remoteCalls[0].answer();
+      await bothCompleted;
     } finally {
       delete globalThis.__piPaseoRemoteUiV1;
     }
-    assert(remoteCalls.length === 1, "AgentSH approval was not sent through Paseo");
+    assert(remoteCalls.length === 2);
+    deepStrictEqual(resolved.map((entry) => entry.id).sort(), ["paseo-appr", "paseo-second"]);
+    const resolution = resolved.find((entry) => entry.id === "paseo-appr");
     assert(
       ctx.selectCalls.length === 0 && ctx.customCalls.length === 1,
       "AgentSH approval was not mirrored to the terminal",
     );
-    assert(resolved.id === "paseo-appr", "Paseo changed the AgentSH approval ID");
+    assert(resolution.id === "paseo-appr", "Paseo changed the AgentSH approval ID");
     assert(
-      resolved.decision === "approve" && resolved.scope === "session",
+      resolution.decision === "approve" && resolution.scope === "session",
       "Paseo changed the approval decision or lifetime",
     );
-    assert(resolved.scope_kind === "command", "Paseo changed the AgentSH scope kind");
+    assert(resolution.scope_kind === "command", "Paseo changed the AgentSH scope kind");
     assert(
-      resolved.scope_key === "command-invocation:sha256:test",
+      resolution.scope_key === "command-invocation:sha256:test",
       "Paseo changed the exact command scope key",
     );
     assert(
-      resolved.scope_path === "sudo" && resolved.scope_rule === "unknown-command",
+      resolution.scope_path === "sudo" && resolution.scope_rule === "unknown-command",
       "Paseo dropped exact scope metadata",
     );
     await shutdownSession(pi);
