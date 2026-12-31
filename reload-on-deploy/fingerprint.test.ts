@@ -185,6 +185,9 @@ test("a Pi that is busy at every timer tick reloads once a run settles", async (
   }) as typeof setInterval;
   globalThis.clearInterval = (() => {}) as typeof clearInterval;
   ConfigChangeDetector.prototype.observe = () => true;
+  // This test is about Main. A worker keeps to the timer.
+  const previousManifest = process.env.PI_TUI_WORKER_MANIFEST;
+  delete process.env.PI_TUI_WORKER_MANIFEST;
   try {
     const handlers = new Map<string, (event: unknown, ctx: any) => Promise<void>>();
     let reloadRequest = 0;
@@ -206,6 +209,7 @@ test("a Pi that is busy at every timer tick reloads once a run settles", async (
     await handlers.get("agent_settled")?.({}, ctx);
     assert.equal(reloadRequest, 1);
   } finally {
+    if (previousManifest !== undefined) process.env.PI_TUI_WORKER_MANIFEST = previousManifest;
     ConfigChangeDetector.prototype.observe = previousObserve;
     globalThis.setInterval = previousSetInterval;
     globalThis.clearInterval = previousClearInterval;
