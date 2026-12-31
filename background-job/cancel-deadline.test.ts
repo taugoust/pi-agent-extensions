@@ -235,3 +235,65 @@ test("child reap surfaces cancellation failures and reaps only after a missing j
   assert.equal(response.details.reaped, true);
   assert.equal(reap.mock.callCount(), 1);
 });
+
+test("ended child job consumes its pending stall notice", async (t) => {
+  const entries: any[] = [];
+  const handlers = new Map<string, any[]>();
+  const ctx: any = {
+    cwd: "/tmp",
+    hasUI: false,
+    isIdle: () => true,
+    hasPendingMessages: () => false,
+    sessionManager: {
+      getSessionId: () => "cancel-owner",
+      getEntries: () => entries,
+      getBranch: () => entries,
+    },
+  };
+  const child = { ...terminal, metadata: { ...terminal.metadata, childId: "child-1" } };
+  const stalled = {
+    ...running,
+    metadata: { ...running.metadata, childId: "child-1" },
+    stall: { since: 1 },
+  } as unknown as JobRecord;
+  let listed: JobRecord[] = [stalled];
+  t.mock.method(JobStore.prototype, "initialize", async () => {});
+  t.mock.method(JobStore.prototype, "withLock", async (work) => work(async () => {}));
+  t.mock.method(JobStore.prototype, "isNotified", async () => false);
+  t.mock.method(WatchManager.prototype, "recover", async () => {});
+  t.mock.method(WatchManager.prototype, "list", async () => []);
+  t.mock.method(BackgroundJobManager.prototype, "listSession", async () => listed);
+  t.mock.method(BackgroundJobManager.prototype, "observeProgress", async () => true);
+  t.mock.method(BackgroundJobManager.prototype, "markStallNotified", async () => {});
+  backgroundJob({
+    on(name: string, handler: any) {
+      handlers.set(name, [...(handlers.get(name) ?? []), handler]);
+    },
+    registerCommand() {},
+    registerTool() {},
+    appendEntry(customType: string, data: any) {
+      entries.push({ type: "custom", customType, data });
+    },
+    sendMessage() {},
+  } as any);
+  t.after(async () => {
+    for (const handler of handlers.get("session_shutdown") ?? [])
+      await handler({ reason: "quit" }, ctx);
+  });
+  const flush = async () => {
+    for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+  };
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  for (const handler of handlers.get("session_start") ?? [])
+    await handler({ reason: "startup" }, ctx);
+  await flush();
+  listed = [child];
+  t.mock.timers.tick(2000);
+  await flush();
+  assert.ok(
+    entries.some(
+      (entry) =>
+        entry.data?.key === `notification:${id}:stall` && entry.data?.state === "consumed",
+    ),
+  );
+});
