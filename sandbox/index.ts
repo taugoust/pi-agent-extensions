@@ -3274,7 +3274,12 @@ export class RestSupervisorClient {
         throw new Error("AgentSH refused the native child's requested checkout");
       await this.request("POST", `${path}/activate`, { capability: child.capability });
     } catch (error) {
-      await revoke();
+      await revoke().catch((revokeError: unknown) => {
+        throw new AggregateError(
+          [error, revokeError],
+          "Native child activation failed and its capability was not revoked",
+        );
+      });
       throw error;
     }
     return { ...child, revoke };
