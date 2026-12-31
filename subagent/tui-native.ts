@@ -4813,7 +4813,7 @@ export class TuiNativeManager {
                 message:
                   String(data.message ?? "") +
                   (c.spec.assignedGoal?.backend === "pi-auto" && data.requires_guidance === true
-                    ? " For a landing request, apply and publish the Draft, then register the PR."
+                    ? " For a landing request, pause the Goal, then apply and publish its Draft and register the PR."
                     : ""),
                 requires_guidance: data.requires_guidance === true,
                 ...(data.wake_parent === true ? { wake_parent: true } : {}),
