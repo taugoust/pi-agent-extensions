@@ -45,6 +45,7 @@ import { parsePrRef } from "./goal/prs.ts";
 import type { GoalPr, GoalCheck } from "../shared/goal-state.ts";
 import type { Operation, SavedGoalPrBinding } from "./service-contract.ts";
 import { createWorkflowPrTracking } from "./service-prs.ts";
+import { PI_AUTO_HOST_PR_STATUSES } from "./goal/host-publication-gate.ts";
 
 /** Delegated-goal actions that only edit metadata and never start or stop a child. */
 const METADATA_GOAL_ACTIONS = [
@@ -795,7 +796,7 @@ export async function createWorkflowGoals(
         if (
           params.action !== "pr" ||
           entry?.child?.backend !== "pi-auto" ||
-          !["paused", "budget_limited"].includes(entry.status) ||
+          !PI_AUTO_HOST_PR_STATUSES.includes(entry.status) ||
           !(error instanceof DelegatedGoalRevisionError)
         )
           throw error;
@@ -815,7 +816,7 @@ export async function createWorkflowGoals(
           externalBusy() ||
           !fresh ||
           fresh.revision === entry.revision ||
-          !["paused", "budget_limited"].includes(fresh.status) ||
+          !PI_AUTO_HOST_PR_STATUSES.includes(fresh.status) ||
           fresh.child?.backend !== "pi-auto" ||
           controlFingerprint(fresh) !== expected
         )
@@ -834,6 +835,13 @@ export async function createWorkflowGoals(
       current();
       prTracking.sync();
       const id = create ? result.entries.at(-1)!.id : params.goal_id!;
+      // A stopped Pi Auto Goal names its sealed Draft, read from the worker's own receipt, so
+      // the owner can land it right after Pause.
+      const saved = findDelegatedEntry(id);
+      if (saved?.child?.backend === "pi-auto" && saved.status !== "active") {
+        await delegated.refreshPiAutoGoalView(id);
+        current();
+      }
       return { scope: "saved", goal: savedGoalView(findDelegatedEntry(id)!) };
     } finally {
       managementEdits.delete(params.request_id!);

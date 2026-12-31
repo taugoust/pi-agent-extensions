@@ -60,6 +60,8 @@ export type DelegatedGoalResumePreparation = {
     priorResourceRecordPath: string;
     priorManifestPath: string;
   };
+  /** The stopped attempt's Draft was applied with changes. Resume follows its PRs instead. */
+  landed?: true;
 };
 export type RequiredGoalPr = { forgeRepository: string; branch: string; headSha: string };
 export type DelegatedGoalCompletionVerification = {

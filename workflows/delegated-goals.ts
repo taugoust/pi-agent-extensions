@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { initialState, step, type State, type Event } from "./delegated-goal-machine.ts";
 import { MAX_GOAL_PRS, MAX_PI_AUTO_GOAL_PRS, parsePrRef } from "./goal/prs.ts";
-import { assertHostPrCoverage } from "./goal/host-publication-gate.ts";
+import { assertHostPrCoverage, PI_AUTO_HOST_PR_STATUSES } from "./goal/host-publication-gate.ts";
 import { humanForgetReceiptDigest, validHumanForgetReceipt } from "./goal-recovery-receipts.ts";
 import { validateGoalOriginBindings } from "./delegated-goal-transitions.ts";
 import type { GoalCheck, GoalPr } from "../shared/goal-state.ts";
@@ -73,6 +73,24 @@ function savedGoalContractUpdate(previous: DelegatedGoalEntry, next: DelegatedGo
 type EffectFence = <T>(call: () => Promise<T>) => Promise<T>;
 
 const copy = <T>(value: T): T => structuredClone(value);
+
+/** A Pi Auto Goal whose Draft landed waits on its registered PRs, so Resume starts no new Draft.
+ * A closed PR or failed CI needs new work, and Resume then starts a Draft as before. */
+function awaitLandedPrs(entry: DelegatedGoalEntry): void {
+  const prs = entry.hostPrs ?? [];
+  if (!prs.length || prs.some((pr) => pr.state === "closed" || pr.ci === "failed")) return;
+  const refs = prs.map((pr) => pr.ref).join(", ");
+  if (prs.every((pr) => pr.state === "merged" && pr.ci === "green"))
+    throw new Error(
+      `This Goal's Draft already landed and ${refs} merged with green CI. Resume starts ` +
+        "nothing. Complete the Goal with goal_manage complete.",
+    );
+  throw new Error(
+    `This Goal's Draft already landed. Pi follows ${refs}. The Goal completes once it ` +
+      "merged with green CI and its checklist is done. Resume starts nothing. If its CI " +
+      "fails or it closes, Resume starts a new Draft.",
+  );
+}
 const freezeDeep = <T>(value: T): T => {
   if (value && typeof value === "object" && !Object.isFrozen(value)) {
     Object.freeze(value);
@@ -1134,6 +1152,7 @@ export class DelegatedGoalRegistry {
       throw new Error("Trusted Pi Auto continuation preparation is unavailable");
     const resume = async () => {
       const preparation = await this.executor.prepareResume?.(copy(entry));
+      if (preparation?.landed) awaitLandedPrs(entry);
       const child = await effect(() => this.executor.resume(copy(entry), preparation, launchCwd));
       this.acceptLaunch(entry, child, "goals.resume");
     };
@@ -1321,7 +1340,7 @@ export class DelegatedGoalRegistry {
   }
 
   private async registerHostPr(entry: DelegatedGoalEntry, r: DelegatedGoalRequest): Promise<void> {
-    if (!["paused", "budget_limited"].includes(entry.status) || entry.child?.backend !== "pi-auto")
+    if (!PI_AUTO_HOST_PR_STATUSES.includes(entry.status) || entry.child?.backend !== "pi-auto")
       throw new Error("Host PR controls require a stopped Pi Auto Goal");
     if (!this.executor.verifyStopped) throw new Error("Pi cannot check whether this Goal stopped");
     if (typeof r.pr !== "string" || !r.pr.trim() || r.pr.length > 512)

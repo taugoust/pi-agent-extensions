@@ -2031,3 +2031,55 @@ test("a booting Goal worker leaves other Goals' operations free, and pause stops
   assert.deepEqual(workers.get("paused")!.calls, ["stop"]);
   await executor.pause(paused);
 });
+
+test("a pushed non-forge Pi Auto repository needs its publish receipt, not a PR", async () => {
+  const { assertHostPrCoverage } = await import("../workflows/goal/host-publication-gate.ts");
+  const origin = {
+    name: "project",
+    repository: "/workspace/project",
+    assigned_branch: "feature/goal",
+    baseline_commit: "a".repeat(40),
+  };
+  const applied = (published: boolean) => ({
+    ...origin,
+    result_commit: "b".repeat(40),
+    intent: "applied" as const,
+    published,
+  });
+  let row = applied(true);
+  const executor = createDelegatedGoalExecutor({
+    sessionId: "owner",
+    runtimeId: "runtime",
+    ...launching(() => {
+      throw new Error("no launch in this test");
+    }),
+    async verifyCompletion() {
+      return { requiresPrs: true, repositories: [row] };
+    },
+  });
+  const goal = {
+    ...entry("local-remote"),
+    originBindings: [origin],
+    child: {
+      taskId: "task",
+      childId: "child",
+      jobId: "job",
+      attempt: 1,
+      backend: "pi-auto" as const,
+      piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+      repos: [origin.repository],
+    },
+  };
+  // The old requirement was a PR with an empty forge, which no registration could cover.
+  assert.throws(() =>
+    assertHostPrCoverage(
+      [{ forgeRepository: "", branch: origin.assigned_branch, headSha: row.result_commit }],
+      [],
+    ),
+  );
+  const verification = await executor.verifyCompletion(goal);
+  assert.deepEqual(verification, { requiresPrs: false, requiredPrs: [] });
+  assertHostPrCoverage(verification ? verification.requiredPrs : [], []);
+  row = applied(false);
+  await assert.rejects(executor.verifyCompletion(goal));
+});

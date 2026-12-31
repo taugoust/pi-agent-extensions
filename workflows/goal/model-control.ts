@@ -269,7 +269,10 @@ function savedGoalOutput(action: string, result: any): string {
 export const PI_AUTO_SAVED_GOAL_GUIDELINE =
   "When the user asks to start a Goal, or for work that ends in a PR, create a saved Goal with " +
   "goal_manage scope saved, then start it. It runs as a Pi Auto Goal with its own workers. " +
-  "Don't do that work yourself in this checkout.";
+  "Don't do that work yourself in this checkout. Its coordinator can't push, so you land its " +
+  "work as the owner when it asks, without a new user instruction. Pause the Goal, run subagent " +
+  'with mode:"draft" and its draft_id for review, apply and publish, register the PR with ' +
+  'goal_manage action:"pr" and mark the landing steps completed.';
 export const PI_AUTO_CURRENT_GOAL_BLOCK =
   "Goals here are saved Pi Auto Goals. Create it with goal_manage scope saved, action create, " +
   "then start it. update_progress create is off while the Pi Auto default is on.";
