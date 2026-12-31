@@ -426,8 +426,8 @@ export type AgentSHPiAPI = AgentSHDirenvAPI & {
 };
 
 /** The retained REST credential belongs to a supervisor other than the active one. */
-export class AgentSHCredentialMismatchError extends Error {
-  name = "AgentSHCredentialMismatchError";
+export class AgentSHNoTransportAuthorityError extends Error {
+  name = "AgentSHNoTransportAuthorityError";
 }
 
 let installed: AgentSHPiAPI | undefined;
