@@ -295,6 +295,50 @@ test("single, parallel, chain and Goal launches return IDs before allocation", a
   }
 });
 
+test("a Pi Auto Goal waits out its launch's readiness before its Goal starts", async (t) => {
+  const f = fixture();
+  const ready = Promise.withResolvers<void>();
+  const waiting = Promise.withResolvers<void>();
+  try {
+    // The launch holds its group's refresh until the worker is ready. A Pi Auto controller
+    // boots its MicroVM first, which takes minutes.
+    f.manager.tmux.waitReady = async () => {
+      waiting.resolve();
+      await ready.promise;
+    };
+    const result = await f.manager.launchGoal(
+      f.owner,
+      f.root,
+      { task: "Task", worktree: false },
+      {
+        entryId: "11111111-1111-1111-1111-111111111111",
+        policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+        goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+      },
+    );
+    await waiting.promise;
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const native = f.manager.awaitGoalReady(f.owner, result);
+    const piAuto = f.manager.awaitGoalReady(f.owner, { ...result, backend: "pi-auto" });
+    let piAutoSettled = false;
+    piAuto.then(
+      () => (piAutoSettled = true),
+      () => (piAutoSettled = true),
+    );
+    t.mock.timers.tick(5 * 60_000);
+    // A native worker that isn't ready within the refresh bound is reported.
+    await assert.rejects(native);
+    assert.equal(piAutoSettled, false);
+    t.mock.timers.reset();
+    ready.resolve();
+    await piAuto;
+  } finally {
+    t.mock.timers.reset();
+    ready.resolve();
+    await f.close();
+  }
+});
+
 for (const stage of ["allocation", "readiness"]) {
   test(`cancel fences an in-flight ${stage} and removes its pane`, { timeout: 15000 }, async () => {
     const f = fixture();

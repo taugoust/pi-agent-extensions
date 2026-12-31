@@ -299,6 +299,7 @@ import {
   TuiWorkerTmux,
   buildPiAutoRepositoryBindings,
   workerReadyTimeoutMs,
+  PI_AUTO_READY_TIMEOUT_MS,
   tuiWorkerLaunchContract,
   piAutoControllerLaunchContract,
   verificationBudget,
@@ -396,6 +397,9 @@ function startupPromptFailed(
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** How long a prompt or read waits for the shared refresh before going ahead without it. */
 const BOUNDED_REFRESH_MS = 10_000;
+/** A Goal worker's launch holds its group's refresh until the worker is ready. A Pi Auto
+ * controller boots its MicroVM first, so that refresh can last its whole readiness wait. */
+const PI_AUTO_GOAL_REFRESH_MS = PI_AUTO_READY_TIMEOUT_MS + 2 * 60_000;
 // A worker's status reads the whole job store. 1 s was too short while the worker or the host
 // was busy, so observation kept reporting a live worker as unavailable.
 const OBSERVATION_TIMEOUT_MS = 5_000;
@@ -4813,7 +4817,8 @@ export class TuiNativeManager {
                 message:
                   String(data.message ?? "") +
                   (c.spec.assignedGoal?.backend === "pi-auto" && data.requires_guidance === true
-                    ? " For a landing request, pause the Goal, then apply and publish its Draft and register the PR."
+                    ? " For a landing request, pause the Goal, then apply and publish its Draft" +
+                      " and register the PR."
                     : ""),
                 requires_guidance: data.requires_guidance === true,
                 ...(data.wake_parent === true ? { wake_parent: true } : {}),
@@ -5638,8 +5643,13 @@ export class TuiNativeManager {
     c.terminalNotificationFailure = state.failure;
   }
   /** A refresh the caller needs. It fails with a plain error instead of waiting forever. */
-  private boundedRefresh(owner: string, what: string, target?: Group): Promise<void> {
-    return withDeadline(this.refresh(owner, target), BOUNDED_REFRESH_MS, {
+  private boundedRefresh(
+    owner: string,
+    what: string,
+    target?: Group,
+    ms = BOUNDED_REFRESH_MS,
+  ): Promise<void> {
+    return withDeadline(this.refresh(owner, target), ms, {
       what,
       action: "Another worker operation holds the queue. Check subagent operation=list and retry.",
     });
@@ -7722,7 +7732,12 @@ export class TuiNativeManager {
     this.loadRetainedGoal(owner, ref);
     const group = this.owned(owner, ref.jobId);
     if (!group) throw new Error("Managed Goal worker group is unavailable");
-    await this.boundedRefresh(owner, "Waiting for the Goal worker to start", group);
+    await this.boundedRefresh(
+      owner,
+      "Waiting for the Goal worker to start",
+      group,
+      ref.backend === "pi-auto" ? PI_AUTO_GOAL_REFRESH_MS : BOUNDED_REFRESH_MS,
+    );
     const child = group.children.find(
       (child) =>
         child.childId === ref.childId &&
