@@ -14,15 +14,27 @@ if (!socketPath) {
 const socket = connect(socketPath);
 let done = false;
 socket.on("error", (error) => {
+  if (done) return; // The result is in; a late write after Pi closed doesn't matter.
   process.stderr.write(`sudo: cannot reach Pi: ${error.message}\n`);
   process.exit(1);
 });
+// Input stops once the command has finished.
+const finished = () => {
+  done = true;
+  process.stdin.removeAllListeners("data");
+  process.stdin.destroy();
+};
 socket.on("connect", () => {
   const request = { args: process.argv.slice(2), cwd: process.cwd(), env: process.env };
   socket.write(f.frame(f.REQUEST, JSON.stringify(request)));
-  process.stdin.on("data", (chunk) => socket.write(f.frame(f.STDIN, chunk)));
-  process.stdin.on("end", () => socket.write(f.frame(f.STDIN_END)));
-  process.stdin.on("error", () => socket.write(f.frame(f.STDIN_END)));
+  process.stdin.on("data", (chunk) => {
+    if (!socket.write(f.frame(f.STDIN, chunk))) {
+      process.stdin.pause();
+      socket.once("drain", () => process.stdin.resume());
+    }
+  });
+  process.stdin.on("end", () => done || socket.write(f.frame(f.STDIN_END)));
+  process.stdin.on("error", () => done || socket.write(f.frame(f.STDIN_END)));
 });
 socket.on(
   "data",
@@ -30,15 +42,15 @@ socket.on(
     if (type === f.STDOUT) process.stdout.write(data);
     else if (type === f.STDERR) process.stderr.write(data);
     else if (type === f.REFUSED) {
-      done = true;
+      finished();
       process.stderr.write(`sudo: ${data.toString()}\n`);
       process.exitCode = 1;
-      socket.end();
+      socket.destroy(); // Input still queued for Pi isn't needed any more.
     } else if (type === f.EXIT) {
-      done = true;
+      finished();
       const { code, signal } = JSON.parse(data.toString());
       process.exitCode = code ?? 128 + (constants.signals[signal] ?? 0);
-      socket.end();
+      socket.destroy(); // Input still queued for Pi isn't needed any more.
     }
   }),
 );
@@ -47,7 +59,7 @@ socket.on("close", () => {
     process.stderr.write("sudo: Pi closed the connection\n");
     process.exitCode = 1;
   }
-  process.stdin.destroy();
+  finished();
 });
 // Stopping this command stops the root command too.
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"])
