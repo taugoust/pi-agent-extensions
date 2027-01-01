@@ -108,6 +108,14 @@ test("terminal presentation preserves arbitrary worker answers and fallback payl
   );
   assert.ok(text.includes(answer));
   assert.equal(
+    subagentResultPresentation(
+      "parallel running (background) job_id=subagent-job-internal\n2. Other Name pending child_id=child-two",
+      group,
+      () => undefined,
+    ),
+    "parallel running (background)\n2. Other Name pending",
+  );
+  assert.equal(
     subagentResultPresentation("Worker answer", undefined, () => undefined),
     "Worker answer",
   );

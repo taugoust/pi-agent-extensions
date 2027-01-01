@@ -277,11 +277,13 @@ export default function sshTargetExtension(pi: ExtensionAPI) {
   function setStatus(ctx: { hasUI: boolean; ui: any }) {
     if (!ctx.hasUI) return;
     if (sandboxBackendSelected()) {
-      const label =
+      // A local target is the working directory the footer already shows.
+      ctx.ui.setStatus(
+        "ssh",
         target.kind === "ssh"
-          ? `SSH+AgentSH: ${target.remote}:${target.remoteCwd}`
-          : `AgentSH target: local:${target.cwd}`;
-      ctx.ui.setStatus("ssh", ctx.ui.theme.fg("accent", label));
+          ? ctx.ui.theme.fg("accent", `SSH+AgentSH: ${target.remote}:${target.remoteCwd}`)
+          : undefined,
+      );
       return;
     }
     if (target.kind === "ssh") {
@@ -457,11 +459,8 @@ export default function sshTargetExtension(pi: ExtensionAPI) {
       }
       publishTarget();
       setStatus(ctx);
-      if (ctx.hasUI) {
-        const label =
-          target.kind === "ssh" ? `${target.remote}:${target.remoteCwd}` : `local:${target.cwd}`;
-        ctx.ui.notify(`AgentSH execution target: ${label}`, "info");
-      }
+      if (ctx.hasUI && target.kind === "ssh")
+        ctx.ui.notify(`AgentSH execution target: ${target.remote}:${target.remoteCwd}`, "info");
       return;
     }
 

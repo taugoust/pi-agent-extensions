@@ -171,10 +171,16 @@ export function approvalTitle(a: ApprovalRequest) {
 }
 
 export function approvalNoticeTitle(a: ApprovalRequest, detail?: string) {
-  const shorten = (value: string) =>
-    displayText(value)
-      .replace(/\/nix\/store\/[^\s]+/g, (path) => posixPath.basename(path))
-      .slice(0, 120);
+  const shorten = (value: string) => {
+    const text = displayText(value).replace(/\/nix\/store\/[^\s]+/g, (path) =>
+      posixPath.basename(path),
+    );
+    if (text.length <= 120) return text;
+    // Cut at a word and say so, so a reason doesn't end mid-word.
+    const cut = text.slice(0, 119);
+    const space = cut.lastIndexOf(" ");
+    return `${space > 80 ? cut.slice(0, space) : cut}…`;
+  };
   const target = a.target || a.command_id || a.id;
   return shorten(`${a.kind || "approval"} ${target}`) + (detail ? ` (${shorten(detail)})` : "");
 }
