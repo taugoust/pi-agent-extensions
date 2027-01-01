@@ -55,7 +55,10 @@ const ctx = {
 const server = startHostSudo(
   { on: (_event: string, handler: () => void) => (shutdown = handler) } as any,
   { sudo, socket },
-  { context: () => ctx as any, queue: (prompt) => prompt() },
+  {
+    context: () => ctx as any,
+    select: (title, choices, signal) => ctx.ui.select(title, choices, { signal } as any),
+  },
 );
 await new Promise((resolve) => server.once("listening", resolve));
 

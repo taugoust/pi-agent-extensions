@@ -100,8 +100,8 @@ export function startHostSudo(
   config: { sudo: string; socket: string },
   options: {
     context: () => ExtensionContext | undefined;
-    /** Runs a prompt after the prompts before it, shared with AgentSH approvals. */
-    queue: <T>(prompt: () => Promise<T>) => Promise<T>;
+    /** Asks the owner like AgentSH approvals do: in the terminal and in Paseo when connected. */
+    select: (title: string, choices: string[], signal: AbortSignal) => Promise<string | undefined>;
   },
 ) {
   const host = hostname();
@@ -109,16 +109,12 @@ export function startHostSudo(
 
   async function ask(request: Request, closed: AbortSignal) {
     const expired = AbortSignal.timeout(APPROVAL_WINDOW_MS);
-    const choice = await options.queue(async () => {
-      // The session may have changed while this waited.
-      const ctx = options.context();
-      if (closed.aborted || ctx?.mode !== "tui") return undefined;
-      return ctx.ui.select(
-        `Run as root on ${host}?\n\n${displayCommand(request.args, request.cwd)}`,
-        [DONT, RUN],
-        { signal: AbortSignal.any([closed, expired]) },
-      );
-    });
+    if (closed.aborted || options.context()?.mode !== "tui") return false;
+    const choice = await options.select(
+      `Run as root on ${host}?\n\n${displayCommand(request.args, request.cwd)}`,
+      [DONT, RUN],
+      AbortSignal.any([closed, expired]),
+    );
     return choice === RUN;
   }
 

@@ -1157,6 +1157,58 @@ process.stdin.on("end", () => {
     await shutdownSession(pi);
   });
 
+  // A connected Paseo answers sudo like it answers AgentSH approvals.
+  await check("host sudo asks through Paseo", async () => {
+    clearAgentSHEnv();
+    process.env.PI_SUPERVISED = "1";
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "host-sudo-paseo-"));
+    const sudo = path.join(dir, "sudo");
+    // Root's fixed PATH has no touch in the build sandbox, so the fake sudo records its command.
+    fs.writeFileSync(sudo, `#!/bin/sh\nprintf '%s' "$*" >"${dir}/ran"\n`, { mode: 0o755 });
+    process.env.PI_AGENTSH_HOST_SUDO = sudo;
+    process.env.PI_HOST_SUDO_SOCKET = path.join(dir, "sock");
+    const asked = [];
+    globalThis.__piPaseoRemoteUiV1 = {
+      isConnected: () => true,
+      async select() {
+        throw new Error("sudo did not mirror its prompt to the terminal");
+      },
+      async selectMirrored(title, options) {
+        asked.push({ title, options });
+        return "Run as root";
+      },
+    };
+    const pi = createPi();
+    try {
+      sandbox(pi);
+      const ctx = createContext();
+      await startSession(pi, ctx);
+      const client = path.join(compiledRoot, "sandbox/host-sudo-client.mjs");
+      const child = spawn(process.execPath, [client, "touch", "ran"], {
+        cwd: dir,
+        env: { ...process.env },
+        stdio: "ignore",
+      });
+      const code = await new Promise((resolve) => child.once("close", resolve));
+      assert(code === 0, `relayed sudo exited ${code}`);
+      assert(
+        fs.readFileSync(path.join(dir, "ran"), "utf8").endsWith("touch ran"),
+        "approved sudo did not run",
+      );
+      assert(
+        asked.length === 1 && asked[0].title.includes("sudo touch ran"),
+        "Paseo was not asked",
+      );
+      assert(ctx.selectCalls.length === 0, "the terminal answered instead of Paseo");
+    } finally {
+      await shutdownSession(pi);
+      delete globalThis.__piPaseoRemoteUiV1;
+      delete process.env.PI_AGENTSH_HOST_SUDO;
+      delete process.env.PI_HOST_SUDO_SOCKET;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   // List polling, approve resolve, and no bearer/API credential relay.
   await check("approval list polling and resolve", async () => {
     clearAgentSHEnv();
