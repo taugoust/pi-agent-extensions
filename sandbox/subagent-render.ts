@@ -7,6 +7,7 @@ import {
   usageZero,
   type SubagentStreamState,
 } from "./stream-data.js";
+import { sanitizeSubagentParentText } from "./subagent-result.js";
 import { subagentLiveToolStatus } from "./subagent-stream.js";
 import { normalizeSubagentTerminal, subagentTerminalFailed } from "./subagent-terminal.js";
 
@@ -223,7 +224,10 @@ function draftSummary(final: unknown): string {
   } catch {
     return ""; // Not a Draft result; other finals are shown elsewhere.
   }
-  return typeof parsed?.summary === "string" ? parsed.summary.trim() : "";
+  // Parsing turns JSON escapes back into control characters, so clean the text again.
+  return typeof parsed?.summary === "string"
+    ? sanitizeSubagentParentText(parsed.summary).trim()
+    : "";
 }
 
 function compactSubagentResultSummary(result: any): string {

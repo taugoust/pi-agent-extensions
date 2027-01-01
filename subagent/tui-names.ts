@@ -130,9 +130,10 @@ export function subagentResultPresentation(
         ];
         const prefix = prefixes.find((prefix) => line.startsWith(prefix));
         if (prefix)
-          return `${child.child}. ${label} ${line.slice(prefix.length)}`
-            .replace(` child_id=${child.child_id}`, "")
-            .replace(` task_id=${child.task_id}`, "");
+          return `${child.child}. ${label} ${line.slice(prefix.length)}`.replace(
+            ` child_id=${child.child_id}`,
+            "",
+          );
       }
       return line;
     })

@@ -277,12 +277,14 @@ export default function sshTargetExtension(pi: ExtensionAPI) {
   function setStatus(ctx: { hasUI: boolean; ui: any }) {
     if (!ctx.hasUI) return;
     if (sandboxBackendSelected()) {
-      // A local target is the working directory the footer already shows.
+      // A local target in Pi's own directory is what the footer already shows.
       ctx.ui.setStatus(
         "ssh",
         target.kind === "ssh"
           ? ctx.ui.theme.fg("accent", `SSH+AgentSH: ${target.remote}:${target.remoteCwd}`)
-          : undefined,
+          : target.cwd === localCwd
+            ? undefined
+            : ctx.ui.theme.fg("accent", `AgentSH target: local:${target.cwd}`),
       );
       return;
     }
