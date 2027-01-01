@@ -7,6 +7,10 @@ export const STDERR = 5;
 export const EXIT = 6; // server: JSON { code, signal }
 export const REFUSED = 7; // server: text for stderr
 
+/**
+ * @param {number} type
+ * @param {string | Buffer} [data]
+ */
 export function frame(type, data = Buffer.alloc(0)) {
   const body = Buffer.isBuffer(data) ? data : Buffer.from(data);
   const head = Buffer.alloc(5);
@@ -16,6 +20,7 @@ export function frame(type, data = Buffer.alloc(0)) {
 }
 
 /** Calls onFrame(type, data) for each whole frame in the chunks it is fed. */
+/** @param {(type: number, data: Buffer) => void} onFrame */
 export function frameReader(onFrame) {
   let pending = Buffer.alloc(0);
   return (chunk) => {
