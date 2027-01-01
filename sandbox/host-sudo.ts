@@ -7,9 +7,9 @@
 // runs the host's `sudo -n` with the same arguments and relays output and exit status.
 // Every command asks. Nothing answers automatically, and there is no session-wide allow.
 import { spawn } from "node:child_process";
-import { realpathSync, rmSync, statSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
-import { hostname } from "node:os";
+import { hostname, userInfo } from "node:os";
 import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
@@ -19,6 +19,8 @@ import * as f from "./host-sudo-frames.mjs";
 const APPROVAL_WINDOW_MS = 60 * 60 * 1000;
 const KILL_GRACE_MS = 5000;
 const HELD_STDIN_BYTES = 1024 * 1024;
+// A request with its environment, or a chunk of input, is far smaller.
+const MAX_FRAME_BYTES = 16 * 1024 * 1024;
 const DONT = "Don't run";
 const RUN = "Run as root";
 
@@ -36,15 +38,22 @@ export function hostSudoConfig(env: Record<string, string | undefined> = process
   return { sudo, socket };
 }
 
-// Control, format, private-use and unassigned characters could make the prompt show
-// something other than what runs, so they are spelled out, as are long runs of spaces.
-const visible = (text: string) =>
-  text
-    .replace(
-      /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}\p{Cs}]/gu,
-      (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`,
-    )
-    .replace(/ {8,}/g, (run) => `\\u{20}×${run.length}`);
+// Characters that draw nothing or could make the prompt show something other than what runs
+// are spelled out, and long runs of one character are counted instead of drawn.
+const HIDDEN =
+  /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}\p{Cs}\u115f\u1160\u2800\u3164\uffa0]|(?! )\p{Zs}/u;
+function visible(text: string) {
+  const spell = (c: string) => (HIDDEN.test(c) ? `\\u{${c.codePointAt(0)!.toString(16)}}` : c);
+  let out = "";
+  const chars = [...text];
+  for (let i = 0; i < chars.length; ) {
+    let j = i + 1;
+    while (j < chars.length && chars[j] === chars[i]) j++;
+    out += j - i >= 8 ? `${spell(chars[i])}×${j - i}` : spell(chars[i]).repeat(j - i);
+    i = j;
+  }
+  return out;
+}
 
 /** Shows what will run. */
 export function displayCommand(args: string[], cwd: string) {
@@ -54,26 +63,13 @@ export function displayCommand(args: string[], cwd: string) {
 }
 
 /**
- * Root's PATH. This host's sudo keeps the caller's PATH, so only directories that only root
- * can change stay, resolved so a link can't be repointed later. Nix store paths stay. The
- * relay's own directory goes, so sudo inside a root command is the host's.
+ * Root's PATH, like sudo's secure_path elsewhere. This host's sudo would keep the caller's
+ * PATH, and the jail can put its own binaries, even in the Nix store, first on it. Commands
+ * elsewhere run by absolute path. sudo inside a root command is the host's.
  */
-export function rootPath(path: string | undefined) {
-  const kept = new Set<string>();
-  for (const entry of (path ?? "").split(":")) {
-    if (!isAbsolute(entry)) continue;
-    let real: string;
-    try {
-      real = realpathSync(entry);
-      const stat = statSync(real);
-      if (!stat.isDirectory() || stat.uid !== 0 || (stat.mode & 0o022) !== 0) continue;
-    } catch {
-      continue; // Missing directories add nothing to search.
-    }
-    if (!real.endsWith("-pi-host-sudo/bin")) kept.add(real);
-  }
-  return [...kept].join(":");
-}
+export const rootPath = (user = userInfo().username) =>
+  `/run/wrappers/bin:/run/current-system/sw/bin:/etc/profiles/per-user/${user}/bin:` +
+  "/nix/var/nix/profiles/default/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 function parseRequest(data: Buffer): Request | undefined {
   let value: any;
@@ -132,23 +128,44 @@ export function startHostSudo(
     let exited = false;
     let stdinEnded = false;
     const refuse = (text: string) => {
+      exited = true;
       if (!conn.destroyed) conn.end(f.frame(f.REFUSED, text));
+      conn.resume(); // Input still arriving is dropped, and the relay's close is seen.
+    };
+    // After sudo exits, a root process left in the background can hold the pipes open, so
+    // reading stops once output has been quiet for a second. Waiting for the relay to keep
+    // up doesn't count as quiet.
+    let quiet: NodeJS.Timeout | undefined;
+    let waiting = false;
+    let finish: (() => void) | undefined;
+    const armQuiet = () => {
+      clearTimeout(quiet);
+      if (finish && !waiting)
+        quiet = setTimeout(() => {
+          child!.stdout!.destroy();
+          child!.stderr!.destroy();
+          finish!();
+        }, 1000);
     };
     const send = (type: number, data?: string | Buffer) => {
+      armQuiet();
       if (conn.destroyed || conn.write(f.frame(type, data))) return;
-      // Output waits for the relay to keep up.
+      waiting = true;
+      clearTimeout(quiet);
       child?.stdout?.pause();
       child?.stderr?.pause();
       conn.once("drain", () => {
+        waiting = false;
         child?.stdout?.resume();
         child?.stderr?.resume();
+        armQuiet();
       });
     };
     conn.on("close", () => closed.abort());
     conn.on("error", () => closed.abort());
     conn.on(
       "data",
-      f.frameReader((type: number, data: Buffer) => {
+      f.frameReader(MAX_FRAME_BYTES, conn.destroy.bind(conn), (type: number, data: Buffer) => {
         if (type === f.REQUEST && !started) {
           started = true;
           const request = parseRequest(data);
@@ -177,7 +194,7 @@ export function startHostSudo(
       // A new session without a terminal, so sudo can't read or draw on Pi's.
       child = spawn(config.sudo, ["-n", ...request.args], {
         cwd: request.cwd,
-        env: { ...request.env, PATH: rootPath(request.env.PATH) },
+        env: { ...request.env, PATH: rootPath() },
         detached: true,
         stdio: ["pipe", "pipe", "pipe"],
       });
@@ -200,25 +217,17 @@ export function startHostSudo(
         exited = true;
         stops.delete(stop);
         clearTimeout(killTimer);
-        // A root process left in the background can hold the pipes open. Stop reading once
-        // the rest of sudo's output is in.
         let finished = false;
-        const finish = () => {
+        finish = () => {
           if (finished) return;
           finished = true;
+          clearTimeout(quiet);
           if (!conn.destroyed) conn.end(f.frame(f.EXIT, JSON.stringify({ code, signal })));
           // Input that arrives after the command is done is read and dropped.
           conn.resume();
         };
-        const drained = setTimeout(() => {
-          child!.stdout!.destroy();
-          child!.stderr!.destroy();
-          finish();
-        }, 1000);
-        child!.once("close", () => {
-          clearTimeout(drained);
-          finish();
-        });
+        armQuiet();
+        child!.once("close", finish);
       });
     }
   }

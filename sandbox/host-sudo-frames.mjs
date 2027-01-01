@@ -19,14 +19,25 @@ export function frame(type, data = Buffer.alloc(0)) {
   return Buffer.concat([head, body]);
 }
 
-/** Calls onFrame(type, data) for each whole frame in the chunks it is fed. */
-/** @param {(type: number, data: Buffer) => void} onFrame */
-export function frameReader(onFrame) {
+/**
+ * Calls onFrame(type, data) for each whole frame in the chunks it is fed, and onOversize
+ * instead once a frame claims more than max bytes.
+ * @param {number} max
+ * @param {() => void} onOversize
+ * @param {(type: number, data: Buffer) => void} onFrame
+ */
+export function frameReader(max, onOversize, onFrame) {
   let pending = Buffer.alloc(0);
+  let broken = false;
   return (chunk) => {
+    if (broken) return;
     pending = Buffer.concat([pending, chunk]);
     while (pending.length >= 5) {
       const length = pending.readUInt32BE(1);
+      if (length > max) {
+        broken = true;
+        return onOversize();
+      }
       if (pending.length < 5 + length) return;
       const type = pending.readUInt8(0);
       const data = pending.subarray(5, 5 + length);

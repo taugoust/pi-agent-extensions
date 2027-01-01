@@ -38,21 +38,30 @@ socket.on("connect", () => {
 });
 socket.on(
   "data",
-  f.frameReader((type, data) => {
-    if (type === f.STDOUT) process.stdout.write(data);
-    else if (type === f.STDERR) process.stderr.write(data);
-    else if (type === f.REFUSED) {
-      finished();
-      process.stderr.write(`sudo: ${data.toString()}\n`);
-      process.exitCode = 1;
-      socket.destroy(); // Input still queued for Pi isn't needed any more.
-    } else if (type === f.EXIT) {
-      finished();
-      const { code, signal } = JSON.parse(data.toString());
-      process.exitCode = code ?? 128 + (constants.signals[signal] ?? 0);
-      socket.destroy(); // Input still queued for Pi isn't needed any more.
-    }
-  }),
+  f.frameReader(
+    Infinity,
+    () => {},
+    (type, data) => {
+      const out =
+        type === f.STDOUT ? process.stdout : type === f.STDERR ? process.stderr : undefined;
+      // Output waits for whoever reads it.
+      if (out && !out.write(data)) {
+        socket.pause();
+        out.once("drain", () => socket.resume());
+      }
+      if (type === f.REFUSED) {
+        finished();
+        process.stderr.write(`sudo: ${data.toString()}\n`);
+        process.exitCode = 1;
+        socket.destroy(); // Input still queued for Pi isn't needed any more.
+      } else if (type === f.EXIT) {
+        finished();
+        const { code, signal } = JSON.parse(data.toString());
+        process.exitCode = code ?? 128 + (constants.signals[signal] ?? 0);
+        socket.destroy(); // Input still queued for Pi isn't needed any more.
+      }
+    },
+  ),
 );
 socket.on("close", () => {
   if (!done) {

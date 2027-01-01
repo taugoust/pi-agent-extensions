@@ -22,18 +22,19 @@ for (const worker of [{ PI_SUBAGENT_ID: "x" }, { AGENTSH_CHILD_CAPABILITY: "x" }
 
 // Invisible characters and long space runs are spelled out, in the command and the directory.
 assert.equal(
-  displayCommand(["echo", "a\u202eb", "it's", `x${" ".repeat(9)}y`], "/tmp/\u001b[4Ad"),
-  "sudo echo 'a\\u{202e}b' 'it'\\''s' 'x\\u{20}×9y'\n\nin /tmp/\\u{1b}[4Ad",
+  displayCommand(["echo", "a\u202eb", "it's", `x${" ".repeat(9)}y`, "\u3000"], "/tmp/\u001b[4Ad"),
+  "sudo echo 'a\\u{202e}b' 'it'\\''s' 'x ×9y' '\\u{3000}'\n\nin /tmp/\\u{1b}[4Ad",
 );
 
 // A stand-in for the host's sudo that records its arguments, drops -n and runs the rest.
 const dir = mkdtempSync(join(tmpdir(), "host-sudo-"));
 const sudo = join(dir, "sudo");
-writeFileSync(sudo, `#!/bin/sh\nprintf '%s\\n' "$*" >"${dir}/args"\nshift\nexec "$@"\n`);
+writeFileSync(
+  sudo,
+  `#!/bin/sh\nprintf '%s\\n%s\\n' "$*" "$PATH" >"${dir}/args"\nshift\nexec "$@"\n`,
+);
 chmodSync(sudo, 0o755);
 const socket = join(dir, "sock");
-// Root's PATH drops directories others can change.
-assert.equal(rootPath(`${dir}:relative`), "");
 let shutdown!: () => void;
 let answer = "Don't run";
 let mode = "tui";
@@ -83,7 +84,8 @@ answer = "Run as root";
 const script = 'pwd; read line; echo "$line $RELAYED"; echo err >&2; exit 3';
 const ran = await relay(["/bin/sh", "-c", script], "hello\n").exit;
 assert.deepEqual(ran, { code: 3, stdout: `${dir}\nhello yes\n`, stderr: "err\n" });
-assert.equal(readFileSync(join(dir, "args"), "utf8"), `-n /bin/sh -c ${script}\n`);
+// Root gets the system PATH, not the jail's.
+assert.equal(readFileSync(join(dir, "args"), "utf8"), `-n /bin/sh -c ${script}\n${rootPath()}\n`);
 
 // Input the command doesn't read doesn't change its status.
 const unread = relay(["/bin/sh", "-c", "exit 0"], "y\n".repeat(1_000_000));
