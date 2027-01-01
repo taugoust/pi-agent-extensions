@@ -5750,13 +5750,22 @@ export default function sandbox(pi: ExtensionAPI) {
     if (hostSudo)
       startHostSudo(pi, hostSudo, {
         context: () => state.ctx,
-        queue: (prompt) => {
-          const result = state.promptChain.then(prompt);
-          state.promptChain = result.then(
-            () => undefined,
-            () => undefined,
-          );
-          return result;
+        select: (title, choices, signal) => {
+          // The terminal prompt waits for the prompts before it, shared with AgentSH approvals.
+          const localSelect = (localSignal: AbortSignal) => {
+            const result = state.promptChain.then(() => {
+              // The session may have changed while this waited.
+              const ctx = state.ctx;
+              if (localSignal.aborted || ctx?.mode !== "tui") return undefined;
+              return ctx.ui.select(title, choices, { signal: localSignal });
+            });
+            state.promptChain = result.then(
+              () => undefined,
+              () => undefined,
+            );
+            return result;
+          };
+          return paseoRemoteSelect(title, choices, localSelect, signal) ?? localSelect(signal);
         },
       });
 
