@@ -40,8 +40,11 @@ export function hostSudoConfig(env: Record<string, string | undefined> = process
 
 // Characters that draw nothing or could make the prompt show something other than what runs
 // are spelled out, and long runs of one character are counted instead of drawn.
-const HIDDEN =
-  /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}\p{Cs}\u115f\u1160\u2800\u3164\uffa0]|(?! )\p{Zs}/u;
+const HIDDEN = new RegExp(
+  "[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Co}\\p{Cn}\\p{Cs}\\p{Default_Ignorable_Code_Point}" +
+    "\\u115f\\u1160\\u2800\\u3164\\uffa0]|(?! )\\p{Zs}",
+  "u",
+);
 function visible(text: string) {
   const spell = (c: string) => (HIDDEN.test(c) ? `\\u{${c.codePointAt(0)!.toString(16)}}` : c);
   let out = "";
@@ -133,21 +136,24 @@ export function startHostSudo(
       conn.resume(); // Input still arriving is dropped, and the relay's close is seen.
     };
     // After sudo exits, a root process left in the background can hold the pipes open, so
-    // reading stops once output has been quiet for a second. Waiting for the relay to keep
-    // up doesn't count as quiet.
+    // reading stops once output has been quiet for a second, or after another MiB. Waiting
+    // for the relay to keep up doesn't count as quiet.
     let quiet: NodeJS.Timeout | undefined;
     let waiting = false;
     let finish: (() => void) | undefined;
+    let afterExit = 0;
+    const stopReading = () => {
+      clearTimeout(quiet);
+      child?.stdout?.destroy();
+      child?.stderr?.destroy();
+      finish?.();
+    };
     const armQuiet = () => {
       clearTimeout(quiet);
-      if (finish && !waiting)
-        quiet = setTimeout(() => {
-          child!.stdout!.destroy();
-          child!.stderr!.destroy();
-          finish!();
-        }, 1000);
+      if (finish && !waiting) quiet = setTimeout(stopReading, 1000);
     };
     const send = (type: number, data?: string | Buffer) => {
+      if (finish && (afterExit += data?.length ?? 0) > HELD_STDIN_BYTES) return stopReading();
       armQuiet();
       if (conn.destroyed || conn.write(f.frame(type, data))) return;
       waiting = true;
@@ -161,7 +167,12 @@ export function startHostSudo(
         armQuiet();
       });
     };
-    conn.on("close", () => closed.abort());
+    conn.on("close", () => {
+      closed.abort();
+      // Nobody reads the output any more.
+      waiting = false;
+      if (finish) stopReading();
+    });
     conn.on("error", () => closed.abort());
     conn.on(
       "data",

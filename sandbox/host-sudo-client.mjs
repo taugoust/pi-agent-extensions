@@ -24,6 +24,13 @@ const finished = () => {
   process.stdin.removeAllListeners("data");
   process.stdin.destroy();
 };
+// Whoever read the output went away.
+for (const out of [process.stdout, process.stderr])
+  out.on("error", () => {
+    finished();
+    process.exitCode = 141;
+    socket.destroy();
+  });
 socket.on("connect", () => {
   const request = { args: process.argv.slice(2), cwd: process.cwd(), env: process.env };
   socket.write(f.frame(f.REQUEST, JSON.stringify(request)));
