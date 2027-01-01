@@ -296,3 +296,54 @@ test("ended child job consumes its pending stall notice", async (t) => {
     ),
   );
 });
+
+test("cancel reports a job reaped while it stopped, and keeps other losses an error", async (t) => {
+  const gone = Object.assign(new Error("ENOENT: result.json.candidate"), { code: "ENOENT" });
+  t.mock.method(BackgroundJobManager.prototype as any, "cancelPresent", async () => {
+    throw gone;
+  });
+  let present = false;
+  t.mock.method(JobStore.prototype, "exists", async () => present);
+  const manager = new BackgroundJobManager(new JobStore("/nonexistent", "/nonexistent"), {} as any);
+  await assert.rejects(manager.cancel(id), BackgroundJobNotFoundError);
+  present = true;
+  await assert.rejects(manager.cancel(id), gone);
+
+  t.mock.method(JobStore.prototype, "initialize", async () => {});
+  t.mock.method(BackgroundJobManager.prototype, "get", async () => running);
+  t.mock.method(BackgroundJobManager.prototype, "cancel", async () => {
+    throw new BackgroundJobNotFoundError();
+  });
+  present = false;
+  const job = await tool(t);
+  const reply = await job.execute(
+    "call",
+    { action: "cancel", job_id: id },
+    undefined,
+    undefined,
+    context,
+  );
+  assert.equal(reply.details.already_reaped, true);
+  assert.notEqual(reply.isError, true);
+  // An id this session never saw, or never got to cancel, stays an error.
+  t.mock.method(BackgroundJobManager.prototype, "get", async () => {
+    throw new BackgroundJobNotFoundError();
+  });
+  const unknown = await job
+    .execute(
+      "call",
+      { action: "cancel", job_id: `job-${"b".repeat(24)}` },
+      undefined,
+      undefined,
+      context,
+    )
+    .catch((error: unknown) => ({ isError: true, error }));
+  assert.equal(unknown.isError, true);
+  t.mock.method(BackgroundJobManager.prototype, "get", async () => running);
+  present = true;
+  const broken = await job
+    .execute("call", { action: "cancel", job_id: id }, undefined, undefined, context)
+    .catch((error: unknown) => ({ isError: true, error }));
+  assert.equal(broken.isError, true);
+  assert.notEqual(broken.details?.already_reaped, true);
+});

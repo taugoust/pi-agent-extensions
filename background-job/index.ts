@@ -1769,6 +1769,24 @@ export default function backgroundJob(pi: ExtensionAPI) {
               { what: "Background job cancellation" },
             );
           } catch (error) {
+            if (
+              error instanceof BackgroundJobNotFoundError &&
+              (requested || reapedJobNames.has(id))
+            ) {
+              // Like reap: a job this session owned that is already gone, for example reaped
+              // alongside this cancel, needs nothing more. An unknown id, or a job directory
+              // left without its record, stays an error.
+              const service = await manager();
+              if (await service.store.exists(service.store.jobDir(id))) throw error;
+              quietState.consume(ctx, "job", id);
+              quietState.consume(ctx, "notification", `${id}:stall`);
+              return toolResult("Job already reaped. Nothing to do.", {
+                action: params.action,
+                job_id: id,
+                ...(reapedJobNames.has(id) ? { name: reapedJobNames.get(id) } : {}),
+                already_reaped: true,
+              });
+            }
             if (!(error instanceof DeadlineError)) throw error;
             if (stopped)
               return toolResult(recordText(stopped), {
