@@ -98,6 +98,12 @@ test("closing the Herdr pane leaves an hc worker running and moves its job viewe
   assert.equal(herdrProjectId(next.herdr), herdrProjectId(own.herdr));
   assert.notEqual(herdrWorkspaceId(next.herdr), herdrWorkspaceId(own.herdr));
   for (const job of [joined, alone]) await jobs.cancel(job.metadata.id);
+  // Their viewers leave on their own later. Close them now, so a later test's snapshot
+  // doesn't see them go (#1227).
+  for (const view of [next.herdr, own.herdr])
+    await placement.closeViewer({ ...view, socketPath: herdr.socketPath }).catch((error) => {
+      if (error.code !== "pane_not_found") throw error;
+    });
 
   await workers.reap(worker);
   assert.equal(await workerRunning(worker), false);
