@@ -1,0 +1,57 @@
+#!/usr/bin/env node
+// `sudo` inside the AgentSH jail. setuid can't work there, so this passes the command
+// to Pi, which asks the owner and runs the host's sudo with the same arguments,
+// directory and environment, and relays stdin, output and the exit status.
+import { connect } from "node:net";
+import { constants } from "node:os";
+import * as f from "./host-sudo-frames.mjs";
+
+const socketPath = process.env.PI_HOST_SUDO_SOCKET;
+if (!socketPath) {
+  process.stderr.write("sudo: no Pi is running here to ask the owner\n");
+  process.exit(1);
+}
+const socket = connect(socketPath);
+let done = false;
+socket.on("error", (error) => {
+  process.stderr.write(`sudo: cannot reach Pi: ${error.message}\n`);
+  process.exit(1);
+});
+socket.on("connect", () => {
+  const request = { args: process.argv.slice(2), cwd: process.cwd(), env: process.env };
+  socket.write(f.frame(f.REQUEST, JSON.stringify(request)));
+  process.stdin.on("data", (chunk) => socket.write(f.frame(f.STDIN, chunk)));
+  process.stdin.on("end", () => socket.write(f.frame(f.STDIN_END)));
+  process.stdin.on("error", () => socket.write(f.frame(f.STDIN_END)));
+});
+socket.on(
+  "data",
+  f.frameReader((type, data) => {
+    if (type === f.STDOUT) process.stdout.write(data);
+    else if (type === f.STDERR) process.stderr.write(data);
+    else if (type === f.REFUSED) {
+      done = true;
+      process.stderr.write(`sudo: ${data.toString()}\n`);
+      process.exitCode = 1;
+      socket.end();
+    } else if (type === f.EXIT) {
+      done = true;
+      const { code, signal } = JSON.parse(data.toString());
+      process.exitCode = code ?? 128 + (constants.signals[signal] ?? 0);
+      socket.end();
+    }
+  }),
+);
+socket.on("close", () => {
+  if (!done) {
+    process.stderr.write("sudo: Pi closed the connection\n");
+    process.exitCode = 1;
+  }
+  process.stdin.destroy();
+});
+// Stopping this command stops the root command too.
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"])
+  process.on(signal, () => {
+    socket.destroy();
+    process.exit(128 + constants.signals[signal]);
+  });
