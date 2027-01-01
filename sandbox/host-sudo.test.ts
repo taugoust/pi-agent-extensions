@@ -3,8 +3,7 @@ import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { displayCommand, hostSudoConfig, startHostSudo } from "./host-sudo.js";
+import { displayCommand, hostSudoClient, hostSudoConfig, startHostSudo } from "./host-sudo.js";
 
 const base = { PI_AGENTSH_HOST_SUDO: "/run/wrappers/bin/sudo", PI_HOST_SUDO_SOCKET: "/run/s" };
 assert.deepEqual(hostSudoConfig(base), { sudo: "/run/wrappers/bin/sudo", socket: "/run/s" });
@@ -46,7 +45,7 @@ const server = startHostSudo(
 );
 await new Promise((resolve) => server.once("listening", resolve));
 
-const client = fileURLToPath(new URL("./host-sudo-client.mjs", import.meta.url));
+const client = hostSudoClient;
 function relay(args: string[], input = "") {
   const child = spawn(process.execPath, [client, ...args], {
     cwd: dir,

@@ -11,6 +11,7 @@ import { rmSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { hostname } from "node:os";
 import { isAbsolute } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 import * as f from "./host-sudo-frames.mjs";
 
@@ -21,6 +22,9 @@ const DONT = "Don't run";
 const RUN = "Run as root";
 
 type Request = { args: string[]; cwd: string; env: Record<string, string> };
+
+/** The relay that terminal pi installs as sudo in the jail. It ships with this module. */
+export const hostSudoClient = fileURLToPath(new URL("./host-sudo-client.mjs", import.meta.url));
 
 /** The host's sudo and the relay socket, which terminal pi sets for local sessions. */
 export function hostSudoConfig(env: Record<string, string | undefined> = process.env) {
