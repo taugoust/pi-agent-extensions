@@ -215,6 +215,17 @@ function subagentLastAssistantText(messages: any[]): string {
   return "";
 }
 
+function draftSummary(final: unknown): string {
+  if (typeof final !== "string" || !final.startsWith("{")) return "";
+  let parsed: any;
+  try {
+    parsed = JSON.parse(final);
+  } catch {
+    return ""; // Not a Draft result; other finals are shown elsewhere.
+  }
+  return typeof parsed?.summary === "string" ? parsed.summary.trim() : "";
+}
+
 function compactSubagentResultSummary(result: any): string {
   const lines: string[] = [];
   lines.push(`Subagent ${subagentResultStatus(result)}.`);
@@ -227,6 +238,11 @@ function compactSubagentResultSummary(result: any): string {
   if (lastAssistant)
     lines.push(
       `Last assistant text:\n${truncateByBytes(lastAssistant).split("\n").slice(-8).join("\n")}`,
+    );
+  else if (draftSummary(result?.final))
+    // A Draft action has no conversation. Its summary says why it failed.
+    lines.push(
+      `Result:\n${truncateByBytes(draftSummary(result.final)).split("\n").slice(-6).join("\n")}`,
     );
   if (result?.activeTool)
     lines.push(`Active tool: ${result.activeTool.name} ${JSON.stringify(result.activeTool.args)}`);
