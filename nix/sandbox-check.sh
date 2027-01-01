@@ -110,6 +110,7 @@ tsc \
 cp -r "$srcdir/subagent" "$outdir/"
 cp -r "$srcdir/shared" "$outdir/"
 cp "$srcdir"/sandbox/classifier*.md "$outdir/sandbox/"
+cp "$srcdir"/sandbox/*.mjs "$outdir/sandbox/"
 # background_job's supervised capability checks run against the real sandbox API.
 cp "$srcdir"/background-job/*.mjs "$outdir/background-job/"
 

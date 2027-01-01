@@ -1,221 +1,257 @@
-// Root commands for supervised Pi, run on the host after the owner approves each one.
+// sudo for supervised Pi.
 //
-// The AgentSH command jail blocks setuid, so sudo fails there even after approval,
-// and the policy denies it. The Pi process itself runs outside the jail, so this
-// tool runs `sudo -n` from here. Every command asks the owner in the terminal, one
-// prompt at a time, and runs only if the owner types the code the prompt shows, so
-// keys meant for another dialog can't approve it. No model, classifier or parent
-// agent can answer it, and there is no session-wide allow.
-import { spawn, type ChildProcess } from "node:child_process";
-import { randomInt } from "node:crypto";
-import { hostname } from "node:os";
+// The AgentSH command jail blocks setuid, so sudo can't run there. Terminal pi puts a
+// relay named sudo (host-sudo-client.mjs) first on the jail's PATH. It sends its
+// arguments, directory, environment and stdin to this server in the Pi process, which
+// runs outside the jail. Pi asks the owner, with "Don't run" selected, and on approval
+// runs the host's `sudo -n` with the same arguments and relays output and exit status.
+// Every command asks. Nothing answers automatically, and there is no session-wide allow.
+import { spawn } from "node:child_process";
+import { rmSync } from "node:fs";
+import { createServer, type Socket } from "node:net";
+import { hostname, userInfo } from "node:os";
 import { isAbsolute } from "node:path";
-import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
-import { Type } from "@sinclair/typebox";
-import { maskKnownSecrets } from "../shared/redact-command.ts";
-import { formatAccumulatedOutput, StringOutputAccumulator } from "./command-output.js";
+import { fileURLToPath } from "node:url";
+import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
+import * as f from "./host-sudo-frames.mjs";
 
 // The same window AgentSH gives its approvals, after which they are denied.
 const APPROVAL_WINDOW_MS = 60 * 60 * 1000;
-// The whole command must fit in the dialog, one row per line, so what the owner reads
-// is what runs and a wrapped line can't pass for a new one.
-const MAX_COMMAND_CHARS = 2000;
-const MAX_COMMAND_LINES = 20;
-// Pi 1.10's input dialog takes 14 rows besides the command, and the footer up to 4.
-const DIALOG_ROWS = 18;
-// Pi draws a tab as three spaces and wraps two columns before the edge.
-const TAB_WIDTH = 3;
-const WRAP_MARGIN = 2;
-// Control, format and other invisible characters could make the dialog show a
-// different command, so only printable ASCII, tabs and newlines are shown.
-const SHOWABLE = /^[\t\n\x20-\x7e]*$/;
-const CODE_LETTERS = "abcdefghjkmnpqrstuvwxyz";
-// Root's PATH, so nothing the sandbox can write is on it.
-const ROOT_PATH = "/run/wrappers/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 const KILL_GRACE_MS = 5000;
+const HELD_STDIN_BYTES = 1024 * 1024;
+// A request with its environment, or a chunk of input, is far smaller.
+const MAX_FRAME_BYTES = 16 * 1024 * 1024;
+const DONT = "Don't run";
+const RUN = "Run as root";
 
-const SudoParams = Type.Object({
-  command: Type.String({ description: "Shell command to run as root" }),
-  timeout: Type.Optional(
-    Type.Number({
-      exclusiveMinimum: 0,
-      maximum: 86400,
-      description: "Timeout in seconds (optional)",
-    }),
-  ),
-});
+type Request = { args: string[]; cwd: string; env: Record<string, string> };
 
-/**
- * The absolute sudo path that the terminal pi sets in PI_AGENTSH_HOST_SUDO for local
- * sessions. Workers and Drafts never get the tool.
- */
-export function hostSudoPath(env: Record<string, string | undefined> = process.env) {
+/** The relay that terminal pi installs as sudo in the jail. It ships with this module. */
+export const hostSudoClient = fileURLToPath(new URL("./host-sudo-client.mjs", import.meta.url));
+
+/** The host's sudo and the relay socket, which terminal pi sets for local sessions. */
+export function hostSudoConfig(env: Record<string, string | undefined> = process.env) {
   const sudo = env.PI_AGENTSH_HOST_SUDO;
-  if (!sudo || !isAbsolute(sudo)) return undefined;
+  const socket = env.PI_HOST_SUDO_SOCKET;
+  if (!sudo || !isAbsolute(sudo) || !socket || !isAbsolute(socket)) return undefined;
   if (env.PI_SUBAGENT_ID || env.AGENTSH_CHILD_CAPABILITY || env.PI_AUTO === "1") return undefined;
-  return sudo;
+  return { sudo, socket };
 }
 
-export function registerHostSudo(pi: ExtensionAPI, sudo: string) {
+// Characters that draw nothing or could make the prompt show something other than what runs
+// are spelled out, and long runs of one character are counted instead of drawn.
+const HIDDEN = new RegExp(
+  "[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Co}\\p{Cn}\\p{Cs}\\p{Default_Ignorable_Code_Point}" +
+    "\\u115f\\u1160\\u2800\\u3164\\uffa0]|(?! )\\p{Zs}",
+  "u",
+);
+function visible(text: string) {
+  const spell = (c: string) => (HIDDEN.test(c) ? `\\u{${c.codePointAt(0)!.toString(16)}}` : c);
+  let out = "";
+  const chars = [...text];
+  for (let i = 0; i < chars.length; ) {
+    let j = i + 1;
+    while (j < chars.length && chars[j] === chars[i]) j++;
+    out += j - i >= 8 ? `${spell(chars[i])}×${j - i}` : spell(chars[i]).repeat(j - i);
+    i = j;
+  }
+  return out;
+}
+
+/** Shows what will run. */
+export function displayCommand(args: string[], cwd: string) {
+  const quote = (arg: string) =>
+    /^[\w@%+=:,./-]+$/u.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`;
+  return `${visible(["sudo", ...args.map(quote)].join(" "))}\n\nin ${visible(cwd)}`;
+}
+
+/**
+ * Root's PATH, like sudo's secure_path elsewhere. This host's sudo would keep the caller's
+ * PATH, and the jail can put its own binaries, even in the Nix store, first on it. Commands
+ * elsewhere run by absolute path. sudo inside a root command is the host's.
+ */
+export const rootPath = (user = userInfo().username) =>
+  `/run/wrappers/bin:/run/current-system/sw/bin:/etc/profiles/per-user/${user}/bin:` +
+  "/nix/var/nix/profiles/default/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
+function parseRequest(data: Buffer): Request | undefined {
+  let value: any;
+  try {
+    value = JSON.parse(data.toString());
+  } catch {
+    return undefined;
+  }
+  const text = (item: unknown) => typeof item === "string" && !item.includes("\0");
+  if (
+    !value ||
+    !Array.isArray(value.args) ||
+    !value.args.every(text) ||
+    !text(value.cwd) ||
+    !value.env ||
+    typeof value.env !== "object" ||
+    !Object.values(value.env).every(text)
+  )
+    return undefined;
+  return { args: value.args, cwd: value.cwd, env: value.env };
+}
+
+export function startHostSudo(
+  pi: ExtensionAPI,
+  config: { sudo: string; socket: string },
+  options: {
+    context: () => ExtensionContext | undefined;
+    /** Runs a prompt after the prompts before it, shared with AgentSH approvals. */
+    queue: <T>(prompt: () => Promise<T>) => Promise<T>;
+  },
+) {
   const host = hostname();
-  const running = new Set<ChildProcess>();
-  let prompts = Promise.resolve();
-  pi.on("session_shutdown", () => {
-    for (const child of running) child.kill("SIGTERM");
-  });
-  pi.registerTool({
-    name: "sudo",
-    label: "sudo",
-    description:
-      `Run a shell command as root on ${host}, outside the AgentSH sandbox. ` +
-      "The owner approves each command before it runs. sudo in bash is blocked, " +
-      "so use this instead, and only when root is needed. stdin is empty.",
-    parameters: SudoParams,
-    async execute(_toolCallId, params, signal, onUpdate, ctx) {
-      const refuse = (text: string) => ({
-        content: [{ type: "text" as const, text }],
-        details: { approved: false },
-        isError: true,
-      });
-      if (ctx.mode !== "tui") return refuse("Root commands need the owner at the terminal.");
-      const command = params.command;
-      const lines = command.split("\n");
-      // Checked again before the prompt shows, since the terminal may have shrunk meanwhile.
-      const fits = () =>
-        SHOWABLE.test(command) &&
-        command.length <= MAX_COMMAND_CHARS &&
-        lines.length <= MAX_COMMAND_LINES &&
-        lines.length + DIALOG_ROWS <= (process.stdout.rows || 24) &&
-        lines.every(
-          (line) =>
-            line.replaceAll("\t", " ".repeat(TAB_WIDTH)).length <=
-            (process.stdout.columns || 80) - WRAP_MARGIN,
-        );
-      const unfit = () =>
-        refuse(
-          "Root commands must be printable ASCII, tabs and newlines, with each line " +
-            "fitting the terminal's width and all of it its height, at most " +
-            `${MAX_COMMAND_LINES} lines and ${MAX_COMMAND_CHARS} characters. ` +
-            "Put longer scripts in a file and run that.",
-        );
-      if (!fits()) return unfit();
+  const stops = new Set<() => void>();
 
-      // One prompt at a time, and approval needs a fresh code typed in, so keys meant for
-      // another dialog can't answer it.
-      const code = Array.from(
-        { length: 4 },
-        () => CODE_LETTERS[randomInt(CODE_LETTERS.length)],
-      ).join("");
-      const expired = new AbortController();
-      const ask = prompts.then(async () => {
-        if (!fits()) return null;
-        const timer = setTimeout(() => expired.abort(), APPROVAL_WINDOW_MS);
-        try {
-          return await ctx.ui.input(
-            `Run as root on ${host}?\n\n${command}\n\nin ${ctx.cwd}\n\n` +
-              `Type ${code} and press Enter to run it. Anything else doesn't run it.`,
-            "",
-            { signal: signal ? AbortSignal.any([signal, expired.signal]) : expired.signal },
-          );
-        } finally {
-          clearTimeout(timer);
-        }
-      });
-      prompts = ask.then(
-        () => undefined,
-        () => undefined,
+  async function ask(request: Request, closed: AbortSignal) {
+    const expired = AbortSignal.timeout(APPROVAL_WINDOW_MS);
+    const choice = await options.queue(async () => {
+      // The session may have changed while this waited.
+      const ctx = options.context();
+      if (closed.aborted || ctx?.mode !== "tui") return undefined;
+      return ctx.ui.select(
+        `Run as root on ${host}?\n\n${displayCommand(request.args, request.cwd)}`,
+        [DONT, RUN],
+        { signal: AbortSignal.any([closed, expired]) },
       );
-      const choice = await ask;
-      if (signal?.aborted) throw new Error("Aborted");
-      if (choice === null) return unfit();
-      if (choice?.trim() !== code)
-        return refuse(
-          expired.signal.aborted
-            ? "The owner didn't answer within an hour, so the command did not run."
-            : "The owner declined. The command did not run.",
-        );
+    });
+    return choice === RUN;
+  }
 
-      const output = new StringOutputAccumulator();
-      const text = () => maskKnownSecrets(formatAccumulatedOutput(output.snapshot(), output));
-      const child = spawn(sudo, ["-n", "--", "/bin/sh", "-c", command], {
-        cwd: ctx.cwd,
-        env: { ...process.env, PATH: ROOT_PATH },
-        // A new session without a terminal, so sudo can't read or draw on Pi's. It gets no
-        // SIGHUP when the terminal closes; Pi's shutdown stops it instead.
+  function serve(conn: Socket) {
+    const closed = new AbortController();
+    let started = false;
+    let child: ReturnType<typeof spawn> | undefined;
+    const stdin: Buffer[] = [];
+    let held = 0;
+    let exited = false;
+    let stdinEnded = false;
+    const refuse = (text: string) => {
+      exited = true;
+      if (!conn.destroyed) conn.end(f.frame(f.REFUSED, text));
+      conn.resume(); // Input still arriving is dropped, and the relay's close is seen.
+    };
+    // After sudo exits, a root process left in the background can hold the pipes open, so
+    // reading stops once output has been quiet for a second, or after another MiB. Waiting
+    // for the relay to keep up doesn't count as quiet.
+    let quiet: NodeJS.Timeout | undefined;
+    let waiting = false;
+    let finish: (() => void) | undefined;
+    let afterExit = 0;
+    const stopReading = () => {
+      clearTimeout(quiet);
+      child?.stdout?.destroy();
+      child?.stderr?.destroy();
+      finish?.();
+    };
+    const armQuiet = () => {
+      clearTimeout(quiet);
+      if (finish && !waiting) quiet = setTimeout(stopReading, 1000);
+    };
+    const send = (type: number, data?: string | Buffer) => {
+      if (finish && (afterExit += data?.length ?? 0) > HELD_STDIN_BYTES) return stopReading();
+      armQuiet();
+      if (conn.destroyed || conn.write(f.frame(type, data))) return;
+      waiting = true;
+      clearTimeout(quiet);
+      child?.stdout?.pause();
+      child?.stderr?.pause();
+      conn.once("drain", () => {
+        waiting = false;
+        child?.stdout?.resume();
+        child?.stderr?.resume();
+        armQuiet();
+      });
+    };
+    conn.on("close", () => {
+      closed.abort();
+      // Nobody reads the output any more.
+      waiting = false;
+      if (finish) stopReading();
+    });
+    conn.on("error", () => closed.abort());
+    conn.on(
+      "data",
+      f.frameReader(MAX_FRAME_BYTES, conn.destroy.bind(conn), (type: number, data: Buffer) => {
+        if (type === f.REQUEST && !started) {
+          started = true;
+          const request = parseRequest(data);
+          if (!request) return refuse("malformed request");
+          run(request).catch((error) => refuse(`failed: ${(error as Error).message}`));
+        } else if (type === f.STDIN) {
+          if (exited) return;
+          if (!child) {
+            // Input before approval is held, up to a limit, and the rest waits in the relay.
+            // Below the limit the socket keeps reading, so a relay that goes away is noticed.
+            stdin.push(data);
+            held += data.length;
+            if (held > HELD_STDIN_BYTES) conn.pause();
+          } else if (!child.stdin!.write(data)) {
+            conn.pause();
+            child.stdin!.once("drain", () => conn.resume());
+          }
+        } else if (type === f.STDIN_END) child ? child.stdin!.end() : (stdinEnded = true);
+      }),
+    );
+
+    async function run(request: Request) {
+      if (!(await ask(request, closed.signal)))
+        return refuse("the owner didn't approve running this as root");
+      if (closed.signal.aborted) return;
+      // A new session without a terminal, so sudo can't read or draw on Pi's.
+      child = spawn(config.sudo, ["-n", ...request.args], {
+        cwd: request.cwd,
+        env: { ...request.env, PATH: rootPath() },
         detached: true,
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: ["pipe", "pipe", "pipe"],
       });
-      running.add(child);
-      for (const stream of [child.stdout, child.stderr]) {
-        stream.setEncoding("utf-8");
-        stream.on("data", (chunk: string) => {
-          output.append(chunk);
-          onUpdate?.({ content: [{ type: "text", text: text() }], details: undefined });
-        });
-      }
-      // sudo passes SIGTERM on to the root command. If sudo itself doesn't exit, it is killed,
-      // and the root command may keep running.
-      let stopped: "aborted" | "timeout" | undefined;
+      for (const chunk of stdin) child.stdin!.write(chunk);
+      if (stdinEnded) child.stdin!.end();
+      child.stdin!.on("error", () => {}); // The command may exit without reading its input.
+      child.stdout!.on("data", (chunk: Buffer) => send(f.STDOUT, chunk));
+      child.stderr!.on("data", (chunk: Buffer) => send(f.STDERR, chunk));
+      conn.resume();
+      // sudo passes SIGTERM on to the root command. If sudo itself doesn't exit, it is killed.
       let killTimer: NodeJS.Timeout | undefined;
-      let leftover = false;
-      const stop = (reason: "aborted" | "timeout") => {
-        stopped ??= reason;
-        child.kill("SIGTERM");
-        killTimer ??= setTimeout(() => {
-          leftover = true;
-          child.kill("SIGKILL");
-        }, KILL_GRACE_MS);
+      const stop = () => {
+        child!.kill("SIGTERM");
+        killTimer ??= setTimeout(() => child!.kill("SIGKILL"), KILL_GRACE_MS);
       };
-      const onAbort = () => stop("aborted");
-      signal?.addEventListener("abort", onAbort, { once: true });
-      const deadline =
-        params.timeout === undefined
-          ? undefined
-          : setTimeout(() => stop("timeout"), params.timeout * 1000);
-      const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
-        (resolve, reject) => {
-          child.once("error", reject);
-          child.once("exit", (code, exitSignal) => {
-            // A root process left in the background can hold the pipes open. Stop reading
-            // once the rest of sudo's output is in.
-            const drained = setTimeout(() => {
-              leftover = true;
-              child.stdout.destroy();
-              child.stderr.destroy();
-              resolve({ code, signal: exitSignal });
-            }, 1000);
-            child.once("close", () => {
-              clearTimeout(drained);
-              resolve({ code, signal: exitSignal });
-            });
-          });
-        },
-      ).finally(() => {
-        running.delete(child);
-        signal?.removeEventListener("abort", onAbort);
-        clearTimeout(deadline);
+      stops.add(stop);
+      closed.signal.addEventListener("abort", stop, { once: true });
+      child.once("error", (error) => refuse(`cannot run ${config.sudo}: ${error.message}`));
+      child.once("exit", (code, signal) => {
+        exited = true;
+        stops.delete(stop);
         clearTimeout(killTimer);
-        output.finish();
-      });
-      const leftoverNote = "Processes this command started as root may still be running.";
-      if (stopped === "aborted") throw new Error(leftover ? `Aborted. ${leftoverNote}` : "Aborted");
-      const body = text().trimEnd() + (leftover ? `\n\n${leftoverNote}` : "");
-      const details = { approved: true, exitCode: exit.code, signal: exit.signal };
-      const failure =
-        stopped === "timeout"
-          ? `Command timed out after ${params.timeout} seconds`
-          : exit.signal
-            ? `Command was killed by ${exit.signal}`
-            : exit.code !== 0
-              ? `Command exited with code ${exit.code}`
-              : undefined;
-      if (failure)
-        return {
-          content: [{ type: "text", text: `${body}\n\n${failure}` }],
-          details,
-          isError: true,
+        let finished = false;
+        finish = () => {
+          if (finished) return;
+          finished = true;
+          clearTimeout(quiet);
+          if (!conn.destroyed) conn.end(f.frame(f.EXIT, JSON.stringify({ code, signal })));
+          // Input that arrives after the command is done is read and dropped.
+          conn.resume();
         };
-      return { content: [{ type: "text", text: body }], details, isError: false };
-    },
+        armQuiet();
+        child!.once("close", finish);
+      });
+    }
+  }
+
+  rmSync(config.socket, { force: true });
+  const server = createServer(serve);
+  server.on("error", (error) =>
+    options.context()?.ui.notify(`sudo can't ask you in this session: ${error.message}`, "error"),
+  );
+  server.listen(config.socket);
+  pi.on("session_shutdown", () => {
+    server.close();
+    for (const stop of stops) stop();
   });
+  return server;
 }
