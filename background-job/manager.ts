@@ -2267,7 +2267,20 @@ export class BackgroundJobManager {
     return record;
   }
 
+  /**
+   * Stop a job and return its final record. A job removed while this runs, usually auto-reaped
+   * once its own cancelled result was read, is reported as not found.
+   */
   async cancel(id: string): Promise<JobRecord> {
+    try {
+      return await this.cancelPresent(id);
+    } catch (error) {
+      if (await this.removedMeanwhile(id, error)) throw new BackgroundJobNotFoundError();
+      throw error;
+    }
+  }
+
+  private async cancelPresent(id: string): Promise<JobRecord> {
     const record = await this.get(id);
     let cancellation: any = { status: "empty" };
     const decide = (event: any) => {
@@ -2338,6 +2351,8 @@ export class BackgroundJobManager {
       const deadline = Date.now() + milliseconds;
       while (Date.now() < deadline) {
         if (await this.store.readResult(id)) return true;
+        // Removed with its result, so it has stopped.
+        if (!(await this.store.exists(this.store.jobDir(id)))) return true;
         await sleep(100);
       }
       return false;
