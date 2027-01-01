@@ -2268,8 +2268,8 @@ export class BackgroundJobManager {
   }
 
   /**
-   * Stop a job and return its final record. A job removed while this runs, usually auto-reaped
-   * once its own cancelled result was read, is reported as not found.
+   * Stop a job and return its final record. A job removed while this runs, for example by a
+   * reap running alongside once the job's result exists, is reported as not found.
    */
   async cancel(id: string): Promise<JobRecord> {
     try {
@@ -2351,8 +2351,8 @@ export class BackgroundJobManager {
       const deadline = Date.now() + milliseconds;
       while (Date.now() < deadline) {
         if (await this.store.readResult(id)) return true;
-        // Removed with its result, so it has stopped.
-        if (!(await this.store.exists(this.store.jobDir(id)))) return true;
+        // Removed meanwhile: stop waiting, and still make sure the command is killed.
+        if (!(await this.store.exists(this.store.jobDir(id)))) return false;
         await sleep(100);
       }
       return false;

@@ -325,6 +325,21 @@ test("cancel reports a job reaped while it stopped, and keeps other losses an er
   );
   assert.equal(reply.details.already_reaped, true);
   assert.notEqual(reply.isError, true);
+  // An id this session never saw, or never got to cancel, stays an error.
+  t.mock.method(BackgroundJobManager.prototype, "get", async () => {
+    throw new BackgroundJobNotFoundError();
+  });
+  const unknown = await job
+    .execute(
+      "call",
+      { action: "cancel", job_id: `job-${"b".repeat(24)}` },
+      undefined,
+      undefined,
+      context,
+    )
+    .catch((error: unknown) => ({ isError: true, error }));
+  assert.equal(unknown.isError, true);
+  t.mock.method(BackgroundJobManager.prototype, "get", async () => running);
   present = true;
   const broken = await job
     .execute("call", { action: "cancel", job_id: id }, undefined, undefined, context)
