@@ -11,7 +11,7 @@ import { sandboxSetting } from "./settings.js";
 import { registerForgeTokenRedactions } from "../shared/forge-token-values.ts";
 import { redactToolResult } from "../shared/redact-tool-result.ts";
 import { maskKnownSecrets, maskKnownSecretStrings } from "../shared/redact-command.ts";
-import { hostSudoEnabled, registerHostSudo } from "./host-sudo.js";
+import { hostSudoPath, registerHostSudo } from "./host-sudo.js";
 import {
   initialState as initialWatchGrantState,
   step as stepWatchGrant,
@@ -5746,7 +5746,8 @@ export default function sandbox(pi: ExtensionAPI) {
       },
     });
 
-    if (startup.kind === "full" && hostSudoEnabled()) registerHostSudo(pi);
+    const hostSudo = startup.kind === "full" ? hostSudoPath() : undefined;
+    if (hostSudo) registerHostSudo(pi, hostSudo);
 
     if (env("PI_AGENTSH_READ_MODE") === "supervised") {
       pi.registerTool({

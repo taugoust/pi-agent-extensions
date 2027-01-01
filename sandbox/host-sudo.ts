@@ -2,18 +2,29 @@
 //
 // The AgentSH command jail blocks setuid, so sudo fails there even after approval,
 // and the policy denies it. The Pi process itself runs outside the jail, so this
-// tool runs `sudo -n` from here. Every command asks the owner through Pi's own
-// dialog, which no model, classifier or parent agent can answer. There is no
-// session-wide allow.
-import { spawn } from "node:child_process";
+// tool runs `sudo -n` from here. Every command asks the owner in the terminal, one
+// prompt at a time, with "Don't run" selected. No model, classifier or parent agent
+// can answer it, and there is no session-wide allow.
+import { spawn, type ChildProcess } from "node:child_process";
 import { hostname } from "node:os";
+import { isAbsolute } from "node:path";
 import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
 import { maskKnownSecrets } from "../shared/redact-command.ts";
-import { StringOutputAccumulator } from "./command-output.js";
+import { formatAccumulatedOutput, StringOutputAccumulator } from "./command-output.js";
 
 // The same window AgentSH gives its approvals, after which they are denied.
 const APPROVAL_WINDOW_MS = 60 * 60 * 1000;
+// The whole command must fit in the dialog, so what the owner reads is what runs.
+const MAX_COMMAND_CHARS = 2000;
+const MAX_COMMAND_LINES = 20;
+// Other control characters could redraw the dialog.
+const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/;
+// Root's PATH, so nothing the sandbox can write is on it.
+const ROOT_PATH = "/run/wrappers/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+const KILL_GRACE_MS = 5000;
+const RUN = "Run as root";
+const DONT = "Don't run";
 
 const SudoParams = Type.Object({
   command: Type.String({ description: "Shell command to run as root" }),
@@ -22,18 +33,24 @@ const SudoParams = Type.Object({
   ),
 });
 
-/** The terminal pi sets PI_AGENTSH_HOST_SUDO=1 for local sessions. Workers never get the tool. */
-export function hostSudoEnabled(env: Record<string, string | undefined> = process.env) {
-  return (
-    env.PI_AGENTSH_HOST_SUDO === "1" &&
-    !env.PI_SUBAGENT_ID &&
-    !env.AGENTSH_CHILD_CAPABILITY &&
-    env.PI_AUTO !== "1"
-  );
+/**
+ * The absolute sudo path that the terminal pi sets in PI_AGENTSH_HOST_SUDO for local
+ * sessions. Workers and Drafts never get the tool.
+ */
+export function hostSudoPath(env: Record<string, string | undefined> = process.env) {
+  const sudo = env.PI_AGENTSH_HOST_SUDO;
+  if (!sudo || !isAbsolute(sudo)) return undefined;
+  if (env.PI_SUBAGENT_ID || env.AGENTSH_CHILD_CAPABILITY || env.PI_AUTO === "1") return undefined;
+  return sudo;
 }
 
-export function registerHostSudo(pi: ExtensionAPI, sudo = "sudo") {
+export function registerHostSudo(pi: ExtensionAPI, sudo: string) {
   const host = hostname();
+  const running = new Set<ChildProcess>();
+  let prompts = Promise.resolve();
+  pi.on("session_shutdown", () => {
+    for (const child of running) child.kill("SIGTERM");
+  });
   pi.registerTool({
     name: "sudo",
     label: "sudo",
@@ -48,16 +65,43 @@ export function registerHostSudo(pi: ExtensionAPI, sudo = "sudo") {
         details: { approved: false },
         isError: true,
       });
-      if (!ctx.hasUI) return refuse("No one can approve root commands in this session.");
+      if (ctx.mode !== "tui") return refuse("Root commands need the owner at the terminal.");
+      const command = params.command;
+      if (
+        CONTROL.test(command) ||
+        command.length > MAX_COMMAND_CHARS ||
+        command.split("\n").length > MAX_COMMAND_LINES
+      )
+        return refuse(
+          `Root commands must fit in ${MAX_COMMAND_LINES} lines and ${MAX_COMMAND_CHARS} ` +
+            "characters, without control characters other than newline and tab. " +
+            "Put longer scripts in a file and run that.",
+        );
+
+      // One prompt at a time, so a key meant for one prompt can't answer another.
       const expired = new AbortController();
-      const timer = setTimeout(() => expired.abort(), APPROVAL_WINDOW_MS);
-      const approved = await ctx.ui
-        .confirm(`Run as root on ${host}?`, `${params.command}\n\nin ${ctx.cwd}`, {
-          signal: signal ? AbortSignal.any([signal, expired.signal]) : expired.signal,
-        })
-        .finally(() => clearTimeout(timer));
+      const ask = prompts.then(async () => {
+        const timer = setTimeout(() => expired.abort(), APPROVAL_WINDOW_MS);
+        try {
+          return await ctx.ui.select(
+            `Run as root on ${host}?\n\n${command}\n\nin ${ctx.cwd}`,
+            [DONT, RUN],
+            {
+              signal: signal ? AbortSignal.any([signal, expired.signal]) : expired.signal,
+              blockedKind: "permission",
+            },
+          );
+        } finally {
+          clearTimeout(timer);
+        }
+      });
+      prompts = ask.then(
+        () => undefined,
+        () => undefined,
+      );
+      const choice = await ask;
       if (signal?.aborted) throw new Error("Aborted");
-      if (!approved)
+      if (choice !== RUN)
         return refuse(
           expired.signal.aborted
             ? "The owner didn't answer within an hour, so the command did not run."
@@ -65,22 +109,28 @@ export function registerHostSudo(pi: ExtensionAPI, sudo = "sudo") {
         );
 
       const output = new StringOutputAccumulator();
-      const text = () => maskKnownSecrets(output.snapshot().content);
-      const child = spawn(sudo, ["-n", "--", "/bin/sh", "-c", params.command], {
+      const text = () => maskKnownSecrets(formatAccumulatedOutput(output.snapshot(), output));
+      const child = spawn(sudo, ["-n", "--", "/bin/sh", "-c", command], {
         cwd: ctx.cwd,
+        env: { ...process.env, PATH: ROOT_PATH },
         stdio: ["ignore", "pipe", "pipe"],
       });
-      const append = (chunk: Buffer) => {
-        output.append(chunk.toString("utf-8"));
-        onUpdate?.({ content: [{ type: "text", text: text() }], details: undefined });
-      };
-      child.stdout.on("data", append);
-      child.stderr.on("data", append);
-      // sudo passes SIGTERM on to the root command.
+      running.add(child);
+      for (const stream of [child.stdout, child.stderr]) {
+        stream.setEncoding("utf-8");
+        stream.on("data", (chunk: string) => {
+          output.append(chunk);
+          onUpdate?.({ content: [{ type: "text", text: text() }], details: undefined });
+        });
+      }
+      // sudo passes SIGTERM on to the root command. If sudo itself doesn't exit, it is killed,
+      // and the root command may keep running.
       let stopped: "aborted" | "timeout" | undefined;
+      let killTimer: NodeJS.Timeout | undefined;
       const stop = (reason: "aborted" | "timeout") => {
         stopped ??= reason;
         child.kill("SIGTERM");
+        killTimer ??= setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS);
       };
       const onAbort = () => stop("aborted");
       signal?.addEventListener("abort", onAbort, { once: true });
@@ -88,28 +138,44 @@ export function registerHostSudo(pi: ExtensionAPI, sudo = "sudo") {
         params.timeout === undefined
           ? undefined
           : setTimeout(() => stop("timeout"), params.timeout * 1000);
-      const exitCode = await new Promise<number>((resolve, reject) => {
-        child.once("error", reject);
-        child.once("close", (code, sig) => resolve(code ?? (sig ? 128 : 1)));
-      }).finally(() => {
+      const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+        (resolve, reject) => {
+          child.once("error", reject);
+          child.once("exit", (code, exitSignal) => {
+            // A root process left in the background can hold the pipes open. Stop reading
+            // once the rest of sudo's output is in.
+            const drained = setTimeout(() => {
+              child.stdout.destroy();
+              child.stderr.destroy();
+              resolve({ code, signal: exitSignal });
+            }, 1000);
+            child.once("close", () => {
+              clearTimeout(drained);
+              resolve({ code, signal: exitSignal });
+            });
+          });
+        },
+      ).finally(() => {
+        running.delete(child);
         signal?.removeEventListener("abort", onAbort);
         clearTimeout(deadline);
+        clearTimeout(killTimer);
         output.finish();
       });
       if (stopped === "aborted") throw new Error("Aborted");
-      const body = text().trimEnd() || "(no output)";
-      const details = { approved: true, exitCode };
-      if (stopped === "timeout")
+      const body = text().trimEnd();
+      const details = { approved: true, exitCode: exit.code, signal: exit.signal };
+      const failure =
+        stopped === "timeout"
+          ? `Command timed out after ${params.timeout} seconds`
+          : exit.signal
+            ? `Command was killed by ${exit.signal}`
+            : exit.code !== 0
+              ? `Command exited with code ${exit.code}`
+              : undefined;
+      if (failure)
         return {
-          content: [
-            { type: "text", text: `${body}\n\nCommand timed out after ${params.timeout} seconds` },
-          ],
-          details,
-          isError: true,
-        };
-      if (exitCode !== 0)
-        return {
-          content: [{ type: "text", text: `${body}\n\nCommand exited with code ${exitCode}` }],
+          content: [{ type: "text", text: `${body}\n\n${failure}` }],
           details,
           isError: true,
         };

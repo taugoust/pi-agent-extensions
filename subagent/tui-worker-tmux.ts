@@ -744,6 +744,7 @@ export class TuiWorkerTmux {
         "PI_AUTO",
         "PI_AGENTSH_REMOTE",
         "PI_AGENTSH_READ_MODE",
+        "PI_AGENTSH_HOST_SUDO",
         "PI_SESSION_ROUTING_FILE",
         "PI_SESSION_ROUTING_OWNER_SESSION",
         "PI_DEDICATED_GOAL_BINDING",
