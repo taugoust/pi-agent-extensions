@@ -1163,7 +1163,8 @@ process.stdin.on("end", () => {
     process.env.PI_SUPERVISED = "1";
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "host-sudo-paseo-"));
     const sudo = path.join(dir, "sudo");
-    fs.writeFileSync(sudo, '#!/bin/sh\nshift\nexec "$@"\n', { mode: 0o755 });
+    // Root's fixed PATH has no touch in the build sandbox, so the fake sudo records its command.
+    fs.writeFileSync(sudo, `#!/bin/sh\nprintf '%s' "$*" >"${dir}/ran"\n`, { mode: 0o755 });
     process.env.PI_AGENTSH_HOST_SUDO = sudo;
     process.env.PI_HOST_SUDO_SOCKET = path.join(dir, "sock");
     const asked = [];
@@ -1190,7 +1191,10 @@ process.stdin.on("end", () => {
       });
       const code = await new Promise((resolve) => child.once("close", resolve));
       assert(code === 0, `relayed sudo exited ${code}`);
-      assert(fs.existsSync(path.join(dir, "ran")), "approved sudo did not run");
+      assert(
+        fs.readFileSync(path.join(dir, "ran"), "utf8").endsWith("touch ran"),
+        "approved sudo did not run",
+      );
       assert(
         asked.length === 1 && asked[0].title.includes("sudo touch ran"),
         "Paseo was not asked",
