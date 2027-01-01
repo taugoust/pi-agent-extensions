@@ -1,7 +1,7 @@
 // sudo for supervised Pi.
 //
-// The AgentSH command jail blocks setuid, so sudo can't run there. Terminal pi puts a
-// relay named sudo (host-sudo-client.mjs) first on the jail's PATH. It sends its
+// The AgentSH command jail blocks setuid, so sudo can't run there. The terminal pi's
+// policy redirects every sudo to a relay (host-sudo-client.mjs). It sends its
 // arguments, directory, environment and stdin to this server in the Pi process, which
 // runs outside the jail. Pi asks the owner, with "Don't run" selected, and on approval
 // runs the host's `sudo -n` with the same arguments and relays output and exit status.
