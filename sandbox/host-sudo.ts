@@ -17,11 +17,15 @@ import { formatAccumulatedOutput, StringOutputAccumulator } from "./command-outp
 
 // The same window AgentSH gives its approvals, after which they are denied.
 const APPROVAL_WINDOW_MS = 60 * 60 * 1000;
-// The whole command must fit in the dialog, so what the owner reads is what runs.
+// The whole command must fit in the dialog, one row per line, so what the owner reads
+// is what runs and a wrapped line can't pass for a new one.
 const MAX_COMMAND_CHARS = 2000;
 const MAX_COMMAND_LINES = 20;
-// Title, code line, input and borders around the command.
-const DIALOG_ROWS = 10;
+// Pi 1.10's input dialog takes 14 rows besides the command, and the footer up to 4.
+const DIALOG_ROWS = 18;
+// Pi draws a tab as three spaces and wraps two columns before the edge.
+const TAB_WIDTH = 3;
+const WRAP_MARGIN = 2;
 // Control, format and other invisible characters could make the dialog show a
 // different command, so only printable ASCII, tabs and newlines are shown.
 const SHOWABLE = /^[\t\n\x20-\x7e]*$/;
@@ -76,22 +80,25 @@ export function registerHostSudo(pi: ExtensionAPI, sudo: string) {
       if (ctx.mode !== "tui") return refuse("Root commands need the owner at the terminal.");
       const command = params.command;
       const lines = command.split("\n");
-      const columns = process.stdout.columns || 80;
-      const rows = lines.reduce(
-        (sum, line) => sum + Math.max(1, Math.ceil(line.length / columns)),
-        0,
-      );
-      if (
-        !SHOWABLE.test(command) ||
-        command.length > MAX_COMMAND_CHARS ||
-        lines.length > MAX_COMMAND_LINES ||
-        rows + DIALOG_ROWS > (process.stdout.rows || 24)
-      )
-        return refuse(
-          `Root commands must fit on screen, in at most ${MAX_COMMAND_LINES} lines and ` +
-            `${MAX_COMMAND_CHARS} characters of printable ASCII, tabs and newlines. ` +
+      // Checked again before the prompt shows, since the terminal may have shrunk meanwhile.
+      const fits = () =>
+        SHOWABLE.test(command) &&
+        command.length <= MAX_COMMAND_CHARS &&
+        lines.length <= MAX_COMMAND_LINES &&
+        lines.length + DIALOG_ROWS <= (process.stdout.rows || 24) &&
+        lines.every(
+          (line) =>
+            line.replaceAll("\t", " ".repeat(TAB_WIDTH)).length <=
+            (process.stdout.columns || 80) - WRAP_MARGIN,
+        );
+      const unfit = () =>
+        refuse(
+          "Root commands must be printable ASCII, tabs and newlines, with each line " +
+            "fitting the terminal's width and all of it its height, at most " +
+            `${MAX_COMMAND_LINES} lines and ${MAX_COMMAND_CHARS} characters. ` +
             "Put longer scripts in a file and run that.",
         );
+      if (!fits()) return unfit();
 
       // One prompt at a time, and approval needs a fresh code typed in, so keys meant for
       // another dialog can't answer it.
@@ -101,6 +108,7 @@ export function registerHostSudo(pi: ExtensionAPI, sudo: string) {
       ).join("");
       const expired = new AbortController();
       const ask = prompts.then(async () => {
+        if (!fits()) return null;
         const timer = setTimeout(() => expired.abort(), APPROVAL_WINDOW_MS);
         try {
           return await ctx.ui.input(
@@ -119,6 +127,7 @@ export function registerHostSudo(pi: ExtensionAPI, sudo: string) {
       );
       const choice = await ask;
       if (signal?.aborted) throw new Error("Aborted");
+      if (choice === null) return unfit();
       if (choice?.trim() !== code)
         return refuse(
           expired.signal.aborted
@@ -131,7 +140,8 @@ export function registerHostSudo(pi: ExtensionAPI, sudo: string) {
       const child = spawn(sudo, ["-n", "--", "/bin/sh", "-c", command], {
         cwd: ctx.cwd,
         env: { ...process.env, PATH: ROOT_PATH },
-        // A new session without a terminal, so sudo can't read or draw on Pi's.
+        // A new session without a terminal, so sudo can't read or draw on Pi's. It gets no
+        // SIGHUP when the terminal closes; Pi's shutdown stops it instead.
         detached: true,
         stdio: ["ignore", "pipe", "pipe"],
       });
@@ -187,10 +197,9 @@ export function registerHostSudo(pi: ExtensionAPI, sudo: string) {
         clearTimeout(killTimer);
         output.finish();
       });
-      if (stopped === "aborted") throw new Error("Aborted");
-      const body =
-        text().trimEnd() +
-        (leftover ? "\n\nProcesses this command started as root may still be running." : "");
+      const leftoverNote = "Processes this command started as root may still be running.";
+      if (stopped === "aborted") throw new Error(leftover ? `Aborted. ${leftoverNote}` : "Aborted");
+      const body = text().trimEnd() + (leftover ? `\n\n${leftoverNote}` : "");
       const details = { approved: true, exitCode: exit.code, signal: exit.signal };
       const failure =
         stopped === "timeout"

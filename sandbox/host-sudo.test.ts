@@ -64,6 +64,8 @@ for (const command of [
   "echo \u001b[8mhidden",
   "echo \u202eevil",
   "x".repeat(2001),
+  "x".repeat(79),
+  "true\n".repeat(6) + "true",
   "true\n".repeat(21),
 ])
   assert.equal((await run(command, approve)).details.approved, false);
