@@ -86,10 +86,7 @@ export function registerHostSudo(pi: ExtensionAPI, sudo: string) {
           return await ctx.ui.select(
             `Run as root on ${host}?\n\n${command}\n\nin ${ctx.cwd}`,
             [DONT, RUN],
-            {
-              signal: signal ? AbortSignal.any([signal, expired.signal]) : expired.signal,
-              blockedKind: "permission",
-            },
+            { signal: signal ? AbortSignal.any([signal, expired.signal]) : expired.signal },
           );
         } finally {
           clearTimeout(timer);
