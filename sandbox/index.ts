@@ -5610,13 +5610,18 @@ export default function sandbox(pi: ExtensionAPI) {
   });
 
   if (startup.kind === "full" || startup.kind === "conflict") {
+    const hostSudo = startup.kind === "full" ? hostSudoConfig() : undefined;
     pi.registerTool({
       name: "bash",
       label: "bash",
       description:
         "Execute a bash command through the AgentSH session supervisor. " +
         "A positive timeout is in seconds. Omission uses the AgentSH operator default/maximum. " +
-        "Real REST exec_bash is buffered, not live-streamed.",
+        "Real REST exec_bash is buffered, not live-streamed." +
+        (hostSudo
+          ? " sudo asks the user to approve each command, then runs it as root on this host. " +
+            "The wait for the answer counts toward the timeout, so give sudo commands no timeout."
+          : ""),
       parameters: BashParams,
       async execute(toolCallId, params, signal, onUpdate, ctx) {
         const client = requireClient(state);
@@ -5746,7 +5751,6 @@ export default function sandbox(pi: ExtensionAPI) {
       },
     });
 
-    const hostSudo = startup.kind === "full" ? hostSudoConfig() : undefined;
     if (hostSudo)
       startHostSudo(pi, hostSudo, {
         context: () => state.ctx,

@@ -99,4 +99,22 @@ assert.deepEqual(
   assert.equal(subagentParentDetails(untrusted).draftStatus, undefined);
 }
 
+// A failed Draft action shows why it failed, not only the process exit.
+{
+  const refusal = "Pushing to a non-forge remote is only available from a host terminal.";
+  const failed = {
+    label: "subagent",
+    task: "publish Draft session-x",
+    exitCode: 1,
+    stopReason: "error",
+    errorMessage: "exit status 1",
+    final: JSON.stringify({ status: "failed", summary: `pi-auto: publish\n${refusal}` }),
+    messages: [],
+  };
+  const text = renderLines(
+    renderSubagentResult({ details: { mode: "single", results: [failed] } }, {}, theme),
+  ).join("\n");
+  assert.ok(text.includes(refusal), text);
+}
+
 console.log("sandbox subagent rendering glue checks passed");

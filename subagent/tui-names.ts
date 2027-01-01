@@ -112,8 +112,12 @@ export function subagentResultPresentation(
   return text
     .split("\n")
     .map((line, index) => {
-      if (index === 0 && typeof group.job_id === "string" && line.startsWith(`${group.job_id} `))
-        line = `${group.mode ?? "subagent"} ${line.slice(group.job_id.length + 1)}`;
+      // IDs are for the model's follow-up calls, not for the person reading.
+      if (index === 0 && typeof group.job_id === "string") {
+        if (line.startsWith(`${group.job_id} `))
+          line = `${group.mode ?? "subagent"} ${line.slice(group.job_id.length + 1)}`;
+        line = line.replace(` job_id=${group.job_id}`, "");
+      }
       for (const child of group.children) {
         const label =
           lookup(child) ??
@@ -125,7 +129,11 @@ export function subagentResultPresentation(
           ...(child.displayName ? [`${child.child}. ${child.displayName} `] : []),
         ];
         const prefix = prefixes.find((prefix) => line.startsWith(prefix));
-        if (prefix) return `${child.child}. ${label} ${line.slice(prefix.length)}`;
+        if (prefix)
+          return `${child.child}. ${label} ${line.slice(prefix.length)}`.replace(
+            ` child_id=${child.child_id}`,
+            "",
+          );
       }
       return line;
     })
