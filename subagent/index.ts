@@ -42,7 +42,11 @@ import { readExtensionDefaults } from "../shared/extension-defaults.js";
 import { configureGoalBackend, type GoalBackendSettings } from "../shared/goal-backend-settings.ts";
 
 import { getAgentDir } from "@mariozechner/pi-coding-agent";
-import { readSubagentModelSettings, resolveSubagentModel } from "./config.ts";
+import {
+  readSubagentModelSettings,
+  resolveDraftSubagentModel,
+  resolveSubagentModel,
+} from "./config.ts";
 
 import {
   frozenSelectionBranch,
@@ -3753,7 +3757,10 @@ export default function (pi: ExtensionAPI) {
         return {
           ...spec,
           ...(!params.operation ? { acceptance: requireAcceptance(spec.acceptance) } : {}),
-          model: resolveSubagentModel(spec.model, subagentModelSettings, ctx, routingSnapshot),
+          model:
+            params.mode === "draft"
+              ? resolveDraftSubagentModel(spec.model, subagentModelSettings)
+              : resolveSubagentModel(spec.model, subagentModelSettings, ctx, routingSnapshot),
         };
       };
       if (!params.action) {

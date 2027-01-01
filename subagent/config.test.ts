@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readSubagentModelSettings, resolveSubagentModel } from "./config.ts";
+import {
+  readSubagentModelSettings,
+  resolveDraftSubagentModel,
+  resolveSubagentModel,
+} from "./config.ts";
 import { DEFAULT_MODEL_TIERS } from "../shared/model-tiers.ts";
 
 function fixture(t: any, value?: unknown) {
@@ -102,4 +106,16 @@ test("invalid config fails visibly", (t) => {
   const dir = fixture(t);
   writeFileSync(join(dir, "subagent.json"), "{");
   assert.throws(() => readSubagentModelSettings(dir), Error);
+});
+
+test("Draft tiers resolve on the Draft's provider, not a claude-bridge session", () => {
+  assert.equal(resolveDraftSubagentModel(undefined, cheap, tiers), "openai-codex/gpt-6-luna:low");
+  assert.equal(
+    resolveDraftSubagentModel("expensive:high", cheap, tiers),
+    "openai-codex/gpt-6.1-sol:high",
+  );
+  assert.equal(
+    resolveDraftSubagentModel("claude-bridge/claude-opus-5-5", cheap, tiers),
+    "claude-bridge/claude-opus-5-5:low",
+  );
 });

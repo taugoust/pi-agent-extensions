@@ -24,7 +24,7 @@ const defaults: SubagentModelSettings = {
   defaultThinkingLevel: "low",
 };
 const thinkingSuffix = /:(off|minimal|low|medium|high|xhigh|max)$/;
-// Used only without a session, for example in standalone tests.
+// Used without a session, for example in standalone tests, and for Drafts.
 const STANDALONE_PROVIDER = "openai-codex";
 
 export function readSubagentModelSettings(agentDir: string): SubagentModelSettings {
@@ -85,6 +85,19 @@ export function resolveSubagentModel(
       );
   }
   return selected;
+}
+
+/**
+ * A MicroVM Draft's Pi loads only the pi-auto extensions, so the session's bridge
+ * providers, such as claude-bridge, don't exist there. Its tiers and bare model IDs
+ * resolve on the Draft's own provider. An explicit provider/model is kept as is.
+ */
+export function resolveDraftSubagentModel(
+  model: string | undefined,
+  settings: SubagentModelSettings,
+  tiers: ModelTierTable = readModelTiers(),
+): string {
+  return resolveSubagentModel(model, settings, undefined, undefined, tiers);
 }
 
 /** The provider part of a resolved provider/model[:thinking] selector. */
